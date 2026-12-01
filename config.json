@@ -1,22 +1,4 @@
 {
-  "grindDir": "~/Desktop/Grind",
-  "owners": [
-    "omertekin2002"
-  ],
-  "exclude": [
-    "omertekin2002/build-workflow",
-    "omertekin2002/aviation-data",
-    "omertekin2002/ttkom-dashboard",
-    "omertekin2002/omertekin2002.github.io",
-    "omertekin2002/tahkimbot",
-    "omertekin2002/OpenMyFront",
-    "omertekin2002/resume",
-    "omertekin2002/neon-survivor",
-    "omertekin2002/ngrok-proxy-llm",
-    "omertekin2002/intlawmoot",
-    "omertekin2002/ai-quota-dashboard",
-    "omertekin2002/intlawmoot-respo"
-  ],
   "maxWorkers": 5,
   "maxConcurrentPlans": 1,
   "maxPlansPerDay": 12,

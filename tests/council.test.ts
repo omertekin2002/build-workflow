@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { loadConfig } from "../src/config";
+import { readConfig } from "../src/config";
 import { councilVerdict, COUNCIL_SIZE } from "../src/council";
 import type { QuotaView } from "../src/quota";
 
-const cfg = loadConfig(undefined, null); // config.json only, not the live owner settings
+const cfg = readConfig(undefined, null, null); // config.json only, not this machine's config or the live owner settings
 const enough = cfg.minFreeMemMb + COUNCIL_SIZE * (cfg.memPerWorkerMb ?? 500);
 const open_ = { planAllowed: true };
 const view = (state: QuotaView["state"], codexReview = true, geminiSkip?: string): QuotaView => ({ state, maxWorkers: 5, teamAllowed: state === "ample", codexReview, geminiSkip, detail: "test" });

@@ -33,6 +33,7 @@ export function jobVars(job: Job, cfg: Config): Record<string, string> {
     TEAM_ALLOWED: String(job.teamAllowed),
     CODEX_REVIEW: String(job.codexReview),
     OWNER: cfg.owners[0],
+    GRIND_DIR: cfg.grindDir,
     ATTEMPT: String(job.attempt),
     MAX_ATTEMPTS: String(cfg.maxAttempts),
     MACHINE: hostname(),

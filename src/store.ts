@@ -37,7 +37,7 @@ export type RepoState = {
   cooldownUntil?: string;
   /** LABELS_VERSION last created in this repo. */
   labelsVersion?: number;
-  /** Last result of syncing the owner's checkout in ~/Desktop/Grind with origin. */
+  /** Last result of syncing the owner's checkout in grindDir with origin. */
   localSync?: { status: string; detail: string; at: string };
 };
 

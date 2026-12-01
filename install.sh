@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Install the agent pipeline: the agentctl wrapper, state dirs, and the pump timer.
+# Install the agent pipeline: the agentctl wrapper, state dirs, this machine's config, the council skill,
+# and the pump timer.
+#   ./install.sh [folder that holds your repo checkouts]
 # Safe to re-run. Does not touch T3 Code, Tailscale or any other service.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -26,6 +28,26 @@ exec "$(command -v bun)" "$ROOT/agentctl.ts" "\$@"
 WRAP
 chmod +x "$HOME/.local/bin/agentctl"
 install -d -m 700 "$HOME/.agent-workflow" "$HOME/.agent-workflow/secrets"
+
+# This machine's config (~/.agent-workflow/config.json): the folder that holds your repo checkouts, and whose
+# repos are in scope, which starts as the account gh is logged in as. The repo itself names neither.
+# A re-run keeps what the file says; a folder given here replaces the one in it.
+AGENTCTL="$HOME/.local/bin/agentctl"
+if [ $# -gt 0 ]; then
+  "$AGENTCTL" init "$1"
+elif ! "$AGENTCTL" init 2>/dev/null; then
+  [ -t 0 ] || { echo "usage: ./install.sh <folder that holds your repo checkouts>" >&2; exit 1; }
+  read -r -p "Folder that holds your repo checkouts (for example ~/code): " REPOS_DIR
+  "$AGENTCTL" init "$REPOS_DIR"
+fi
+
+# Plan jobs make product decisions with the council skill. Link the repo's copy unless you already have one
+# (a link left dangling by a moved clone is replaced).
+SKILL="$HOME/.claude/skills/council"
+if [ ! -e "$SKILL" ]; then
+  mkdir -p "$HOME/.claude/skills"
+  ln -sfn "$ROOT/skills/council" "$SKILL"
+fi
 
 sed "s#@PATH@#$PUMP_PATH#" "$ROOT/systemd/agent-pump.service" > "$HOME/.config/systemd/user/agent-pump.service"
 cp "$ROOT/systemd/agent-pump.timer" "$HOME/.config/systemd/user/"

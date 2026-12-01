@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 
 export const REPO_ROOT = resolve(import.meta.dir, "..");
 export const AGENT_HOME = process.env.AGENT_HOME ?? join(homedir(), ".agent-workflow");
@@ -16,6 +16,8 @@ export const PATHS = {
   paused: join(AGENT_HOME, "PAUSED"),
   kick: join(AGENT_HOME, "KICK"),
   settings: join(AGENT_HOME, "settings.json"),
+  /** This machine's config: the folder that holds the owner's repos, whose repos are in scope, and any config.json value changed here. */
+  machineConfig: join(AGENT_HOME, "config.json"),
   tickLock: join(AGENT_HOME, "tick.lock"),
   heavyLock: join(AGENT_HOME, "heavy.lock"),
   /** pr-wait's record of GitHub Actions refusing jobs, per repo (src/prwait.ts). */
@@ -25,8 +27,11 @@ export const PATHS = {
 };
 
 export type Config = {
+  /** Folder that holds the owner's repo checkouts. Set per machine; "" until it is. */
   grindDir: string;
+  /** GitHub accounts whose repos are in scope; the first is "the owner". Empty means the account `gh` is logged in as. */
   owners: string[];
+  /** `owner/repo` slugs to leave alone. */
   exclude: string[];
   maxWorkers: number;
   maxConcurrentPlans: number;
@@ -54,19 +59,110 @@ export type Config = {
   prWait: { timeoutMinutes: number; minWaitMinutes: number; settleMinutes: number; maxRounds: number };
 };
 
-const expandHome = (p: string) => (p.startsWith("~/") ? join(homedir(), p.slice(2)) : p);
+const expandHome = (p: string) => (p === "~" ? homedir() : p.startsWith("~/") ? join(homedir(), p.slice(2)) : p);
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
 
-/** Loads config.json, then applies the owner's settings file (changed with `agentctl set`, e.g. from the quota dashboard). */
-export function loadConfig(path = join(REPO_ROOT, "config.json"), settingsPath: string | null = PATHS.settings): Config {
+// ---------- this machine's config ----------
+// config.json in the repo holds only shared defaults: it names no account, repo or folder. What differs per
+// person lives in AGENT_HOME/config.json (written by `agentctl init`, which install.sh runs): `grindDir`,
+// `owners`, `exclude`, and any other config.json key to change on this machine.
+
+/**
+ * This machine's config file, or {} when there is none. Unlike the settings file, a broken one is an error:
+ * running on the defaults would drop its `exclude` list and put those repos back in scope.
+ */
+export function readMachineConfig(path = PATHS.machineConfig): Record<string, unknown> {
+  if (!existsSync(path)) return {};
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(path, "utf8"));
+  } catch (e) {
+    throw new Error(`${path} isn't valid JSON: ${(e as Error).message}`);
+  }
+  if (!isObject(raw)) throw new Error(`${path} must hold a JSON object`);
+  if ("grindDir" in raw && typeof raw.grindDir !== "string") throw new Error(`${path}: "grindDir" must be a folder path`);
+  for (const key of ["owners", "exclude"]) if (key in raw && !isStrings(raw[key])) throw new Error(`${path}: "${key}" must be a list of strings`);
+  return raw;
+}
+
+/**
+ * The config as the files say: config.json, this machine's config on top (one level deep, so `{"quota": {"url": ...}}`
+ * changes only the URL), then the owner's settings file (changed with `agentctl set`, e.g. from the quota dashboard).
+ * Pass null to leave a file out. Nothing is looked up or checked here: see loadConfig.
+ */
+export function readConfig(path = join(REPO_ROOT, "config.json"), settingsPath: string | null = PATHS.settings, machinePath: string | null = PATHS.machineConfig): Config {
   const cfg = JSON.parse(readFileSync(path, "utf8")) as Config;
-  cfg.grindDir = expandHome(cfg.grindDir);
+  const values = cfg as Record<string, unknown>;
+  for (const [key, value] of Object.entries(machinePath ? readMachineConfig(machinePath) : {})) {
+    const current = values[key];
+    values[key] = isObject(current) && isObject(value) ? { ...current, ...value } : value;
+  }
+  cfg.grindDir = expandHome(cfg.grindDir ?? "");
+  cfg.owners ??= [];
+  cfg.exclude ??= [];
   if (settingsPath) for (const [name, value] of Object.entries(readOwnerSettings(settingsPath))) setConfigValue(cfg, name as OwnerSettingName, value);
   return cfg;
 }
 
+/**
+ * The config agentctl runs with. The repos folder has to be set on this machine; with no `owners` set, the owner
+ * is the account `gh` is logged in as.
+ */
+export function loadConfig(): Config {
+  const cfg = readConfig();
+  if (!cfg.grindDir) throw new Error(`no repos folder is set: run \`agentctl init <folder that holds your repo checkouts>\` (it writes ${PATHS.machineConfig})`);
+  if (!cfg.owners.length) cfg.owners = [ghLogin()];
+  return cfg;
+}
+
+/** The GitHub account `gh` is logged in as. Agents post through it, so its repos are the ones in scope by default. */
+export function ghLogin(): string {
+  const ask = (cmd: string[]) => {
+    try {
+      const p = Bun.spawnSync(cmd, { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+      return p.exitCode === 0 ? p.stdout.toString().trim() : "";
+    } catch {
+      return "";
+    }
+  };
+  // gh's own record of the login first (no network). A token from the environment has no record, so ask GitHub then.
+  const login = ask(["gh", "config", "get", "user", "-h", "github.com"]) || ask(["gh", "api", "user", "--jq", ".login"]);
+  if (!login) throw new Error(`can't tell whose repos to work on: \`gh\` isn't logged in. Run \`gh auth login\`, or set "owners" in ${PATHS.machineConfig}`);
+  return login;
+}
+
+const isFolder = (p: string) => {
+  try {
+    return statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * `agentctl init [folder]`: writes this machine's config. A folder given here becomes its `grindDir`; everything
+ * else the file already says is kept. `owners` starts as the account `gh` is logged in as, `exclude` empty.
+ */
+export function initMachineConfig(folder?: string, path = PATHS.machineConfig, login: () => string = ghLogin): Record<string, unknown> {
+  const file = readMachineConfig(path);
+  if (folder !== undefined) {
+    const dir = folder.trim();
+    if (!isFolder(expandHome(dir))) throw new Error(`${JSON.stringify(folder)} is not a folder`);
+    file.grindDir = dir.startsWith("~") ? dir : resolve(dir);
+  }
+  if (!file.grindDir && !readConfig(undefined, null, null).grindDir) throw new Error("say which folder holds your repo checkouts: agentctl init <folder>");
+  if (!isStrings(file.owners) || !file.owners.length) file.owners = [login()];
+  file.exclude ??= [];
+  const tmp = `${path}.tmp-${process.pid}`;
+  writeFileSync(tmp, JSON.stringify(file, null, 2) + "\n");
+  renameSync(tmp, path);
+  return file;
+}
+
 // ---------- owner settings ----------
-// A few config.json values the owner can change at runtime without editing the repo. They're stored in
-// AGENT_HOME/settings.json and take precedence over config.json; `agentctl set` validates and writes them.
+// A few config.json values the owner can change at runtime without editing a config file. They're stored in
+// AGENT_HOME/settings.json and take precedence over both config files; `agentctl set` validates and writes them.
 
 // `quota: true` marks the ones config.json keeps under "quota"; the settings file names every setting flat.
 export const OWNER_SETTINGS = {

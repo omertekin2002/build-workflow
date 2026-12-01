@@ -13,12 +13,18 @@ export function parseSlug(url: string): string | null {
 
 /**
  * The pipeline's own repo (build-workflow) is never in scope for the improvement loop, whatever
- * config.json says: no planning, tasks, stacking, cloning, or syncing of it, ever.
+ * the config says: no planning, tasks, stacking, cloning, or syncing of it, ever.
+ * It's known by every GitHub remote of this checkout, so a fork (origin) and the repo it was
+ * forked from (upstream) are both out of scope.
  */
-let selfSlugCache: string | null | undefined;
-export function selfSlug(): string | null {
-  if (selfSlugCache === undefined) selfSlugCache = parseSlug(run(["git", "-C", REPO_ROOT, "remote", "get-url", "origin"]).stdout);
-  return selfSlugCache;
+let selfSlugsCache: string[] | undefined;
+export function selfSlugs(): string[] {
+  if (selfSlugsCache === undefined) {
+    const urls = run(["git", "-C", REPO_ROOT, "config", "--get-regexp", "^remote\\..*\\.url$"]).stdout;
+    const slugs = urls.split("\n").map((line) => parseSlug(line.split(/\s+/)[1] ?? "")).filter((s): s is string => !!s);
+    selfSlugsCache = [...new Set(slugs.map((s) => s.toLowerCase()))];
+  }
+  return selfSlugsCache;
 }
 
 const realpath = (p: string) => {
@@ -30,8 +36,7 @@ const realpath = (p: string) => {
 };
 
 export function isSelfRepo(slugOrPath: string): boolean {
-  const self = selfSlug();
-  if (self && slugOrPath.toLowerCase() === self.toLowerCase()) return true;
+  if (selfSlugs().includes(slugOrPath.toLowerCase())) return true;
   return slugOrPath.startsWith("/") && realpath(slugOrPath) === realpath(REPO_ROOT);
 }
 
@@ -62,7 +67,7 @@ export function discoverRepos(cfg: Config): RepoInfo[] {
       continue;
     }
     if (cfg.exclude.some((x) => x.toLowerCase() === slug.toLowerCase())) {
-      out.push({ ...base, slug, eligible: false, reason: "excluded in config.json" });
+      out.push({ ...base, slug, eligible: false, reason: "excluded in config" });
       continue;
     }
     const r = run(["gh", "repo", "view", slug, "--json", "nameWithOwner,isArchived,hasIssuesEnabled,viewerPermission,defaultBranchRef,pushedAt"]);

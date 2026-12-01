@@ -5,7 +5,7 @@ import { run, runOk } from "./sh";
 import { assertNotSelf } from "./repos";
 import { saveJob, type Job } from "./store";
 
-/** Agents work in their own clones, never in the owner's checkouts under ~/Desktop/Grind. */
+/** Agents work in their own clones, never in the owner's checkouts under grindDir. */
 export function clonePath(slug: string): string {
   const [owner, name] = slug.split("/");
   return join(PATHS.repos, owner, name);

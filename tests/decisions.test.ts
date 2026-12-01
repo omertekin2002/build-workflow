@@ -1,12 +1,12 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { loadConfig } from "../src/config";
+import { readConfig } from "../src/config";
 import {
   clip, cleanTitle, expandAnswer, ownerAnswer, parseDecision, recordInVision, renderDecisions, resolveRef, sortDecisions, type Decision,
 } from "../src/decisions";
 import { selectLaunches, type SelectInput } from "../src/select";
 import type { RepoInfo } from "../src/store";
 
-const cfg = loadConfig(undefined, null); // config.json only, not the live owner settings
+const cfg = readConfig(undefined, null, null); // config.json only, not this machine's config or the live owner settings
 
 const BODY = `## Question
 Should the phone number stay in the public repo and on the public PDF?

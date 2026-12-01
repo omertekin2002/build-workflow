@@ -1,7 +1,9 @@
 #!/usr/bin/env bun
 // agentctl: the build-workflow agent pipeline. See README.md.
 import { existsSync, rmSync, writeFileSync } from "node:fs";
-import { configValue, isOwnerSetting, loadConfig, OWNER_SETTINGS, parseOwnerSetting, PATHS, readOwnerSettings, writeOwnerSetting } from "./src/config";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { configValue, initMachineConfig, isOwnerSetting, loadConfig, OWNER_SETTINGS, parseOwnerSetting, PATHS, readConfig, readOwnerSettings, writeOwnerSetting, type Config } from "./src/config";
 import { digest } from "./src/digest";
 import { decide, openDecisions, renderDecisions, resolveRef, saveIndex } from "./src/decisions";
 import { ensureLabels, LABELS_VERSION } from "./src/github";
@@ -18,7 +20,7 @@ import { run } from "./src/sh";
 import { ensureUmbrella, mergeIntoStack, prepareJobWorkspace, prepareStack, pushSync, StackBlocked, syncWorktree } from "./src/stack";
 import { dayKey, ensureDirs, listJobs, loadJob, loadState, readJson, saveState, type JobStatus } from "./src/store";
 
-const HELP = `agentctl — always-on agent pipeline for the repos in ~/Desktop/Grind
+const HELP = `agentctl — always-on agent pipeline for the repos in your repos folder (grindDir)
 
 Pipeline (run by the agent-pump systemd timer):
   tick [--dry-run]            decide and launch jobs now (dry run: show what it would launch)
@@ -33,9 +35,11 @@ Pipeline (run by the agent-pump systemd timer):
                               vision issue's "Owner decisions", unblocks what waited on it, closes it
   pause | resume              stop/start launching new jobs (running jobs continue)
   repos [--refresh]           which repos are eligible and why
-  local-sync <repo|--all> [--check]   push/fast-forward your ~/Desktop/Grind checkouts to match origin
+  local-sync <repo|--all> [--check]   push/fast-forward your checkouts in grindDir to match origin
   labels <owner/repo|--all>   create the agent:* labels in repos
   doctor                      check the setup
+  init [folder]               set the folder that holds your repo checkouts, in this machine's config
+                              (~/.agent-workflow/config.json: grindDir, owners, exclude). install.sh runs it
   settings [--json]           owner settings that override config.json (used by the quota dashboard)
   set <name> <value>          change one, e.g. \`set maxPlansPerDay 6\` or \`set reservePct 15\`; the next tick uses it
 
@@ -77,9 +81,17 @@ const die = (msg: string, code = 1): never => {
 };
 
 async function main() {
-  ensureDirs();
-  const cfg = loadConfig();
   const [cmd, sub, ...rest] = args;
+  if (cmd === undefined || cmd === "help" || cmd === "--help") return console.log(HELP);
+  ensureDirs();
+  // These two run before this machine is configured: one writes its config, the other says what's missing.
+  if (cmd === "init") {
+    const c = initMachineConfig(sub);
+    console.log(`${PATHS.machineConfig}\n  grindDir  ${c.grindDir ?? "(from config.json)"}\n  owners    ${(c.owners as string[]).join(", ")}\n  exclude   ${(c.exclude as string[]).join(", ") || "(none)"}`);
+    return;
+  }
+  if (cmd === "doctor") return doctor();
+  const cfg = loadConfig();
   switch (cmd) {
     case "tick":
       return tick({ dryRun: bool("--dry-run") });
@@ -157,8 +169,6 @@ async function main() {
       }
       return saveState(state);
     }
-    case "doctor":
-      return doctor();
     case "job":
       return jobCmd(sub, rest);
     case "workspace": {
@@ -221,16 +231,12 @@ async function main() {
       console.log(c.text);
       return process.exit(c.ok ? 0 : 3);
     }
-    case undefined:
-    case "help":
-    case "--help":
-      return console.log(HELP);
     default:
       die(`unknown command: ${cmd}\n\n${HELP}`);
   }
 
   function settingsView() {
-    const base = loadConfig(undefined, null);
+    const base = readConfig(undefined, null);
     const owner = readOwnerSettings();
     const day = dayKey();
     const settings = Object.fromEntries(
@@ -302,9 +308,20 @@ async function main() {
     const ok = (good: boolean, label: string, extra = "") => console.log(`${good ? "✓" : "✗"} ${label}${extra ? ` — ${extra}` : ""}`);
     for (const bin of ["gh", "git", "claude", "codex", "flock", "timeout", "systemctl"]) ok(run(["which", bin]).code === 0, `${bin} on PATH`);
     ok(run(["gh", "auth", "status"]).code === 0, "gh is authenticated");
+    let cfg: Config | undefined;
+    try {
+      cfg = loadConfig();
+      ok(true, "this machine's config", `owner @${cfg.owners[0]}${cfg.owners.length > 1 ? ` (+ ${cfg.owners.slice(1).join(", ")})` : ""}, ${PATHS.machineConfig}`);
+      ok(existsSync(cfg.grindDir), "repos folder exists", cfg.grindDir);
+    } catch (e) {
+      ok(false, "this machine's config", (e as Error).message);
+    }
+    ok(existsSync(join(homedir(), ".claude", "skills", "council", "SKILL.md")), "council skill installed", "plan jobs make product decisions with it");
     ok(!!readWebhook(), "webhook URL configured", PATHS.webhook);
-    const q = await fetchQuota(cfg);
-    ok(q.state !== "unknown", "quota dashboard reachable", `${q.state}: ${q.detail}`);
+    if (cfg) {
+      const q = await fetchQuota(cfg);
+      ok(q.state !== "unknown", "quota dashboard reachable", `${q.state}: ${q.detail}`);
+    }
     ok(run(["systemctl", "--user", "is-active", "agent-pump.timer"]).stdout.trim() === "active", "agent-pump.timer active");
     ok(run(["which", "agentctl"]).code === 0, "agentctl wrapper on PATH");
     ok(!existsSync(PATHS.paused), "not paused");

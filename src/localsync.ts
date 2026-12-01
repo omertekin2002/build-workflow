@@ -8,7 +8,7 @@ export type LocalSyncStatus = "in-sync" | "pushed" | "pulled" | "would-push" | "
 export type LocalSync = { status: LocalSyncStatus; detail: string; ahead: number; behind: number; blocking: boolean };
 
 /**
- * Make the owner's checkout in ~/Desktop/Grind agree with origin before an agent builds on origin.
+ * Make the owner's checkout in grindDir agree with origin before an agent builds on origin.
  * - local default branch ahead of origin  -> push it (plain push, never forced)
  * - behind                                -> fast-forward it (never merge or rebase; uncommitted work is left alone)
  * - diverged, or a push that fails        -> blocking: no agent works on the repo until the owner reconciles it

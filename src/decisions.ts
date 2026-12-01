@@ -208,7 +208,7 @@ function setBody(repo: string, n: number, body: string) {
   runOk(["gh", "issue", "edit", String(n), "--repo", repo, "--body-file", "-"], { input: body });
 }
 
-/** Repos taken out of scope in config.json: their decisions are neither asked nor acted on. */
+/** Repos taken out of scope with `exclude`: their decisions are neither asked nor acted on. */
 export const isExcluded = (cfg: Config, repo: string) => cfg.exclude.some((x) => x.toLowerCase() === repo.toLowerCase());
 
 export function openDecisions(cfg: Config): Decision[] {

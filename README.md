@@ -1,6 +1,6 @@
 # build-workflow: an always-on agent pipeline
 
-This keeps at least one agent working on something valuable in the repos cloned under one folder (here `~/Desktop/Grind`), and needs your input only rarely. It applies Theo's "tokenmaxxing" workflow (see `breakdown.md`) to one always-on Linux machine, minus the multi-account proxy. Everything needed to rebuild it is in this repo; see **Set up from scratch**.
+This keeps at least one agent working on something valuable in the repos cloned under one folder of your choosing (`grindDir`), and needs your input only rarely. It applies Theo's "tokenmaxxing" workflow (see `breakdown.md`) to one always-on Linux machine, minus the multi-account proxy. Everything needed to rebuild it is in this repo; see **Set up from scratch**.
 
 ## How it works
 
@@ -51,7 +51,7 @@ There is never more than one job per repo at a time.
 - It reports what it handled with `agentctl job finish --decisions`. An answer left unhandled for 3 turns stops getting priority. If a job rewrote the vision issue while you answered, `agentctl job finish` puts your decision back.
 
 **Before any vision work or implementation:**
-- **Your checkout** in `~/Desktop/Grind` is brought in line with origin. If your local `main` is ahead, it's pushed; if it's behind, it's fast-forwarded. Nothing is merged or rebased, and uncommitted work is left alone. If it has diverged from origin, or a push fails, agents skip the repo and the digest tells you. Once you've fixed it by hand, the digest and the overview stop listing it: they recheck each stored problem with `git ls-remote` (read-only) and drop it when your `main` matches origin.
+- **Your checkout** in `grindDir` is brought in line with origin. If your local `main` is ahead, it's pushed; if it's behind, it's fast-forwarded. Nothing is merged or rebased, and uncommitted work is left alone. If it has diverged from origin, or a push fails, agents skip the repo and the digest tells you. Once you've fixed it by hand, the digest and the overview stop listing it: they recheck each stored problem with `git ls-remote` (read-only) and drop it when your `main` matches origin.
 - **The stack** is checked first. `main` is merged into `agent/improvements` and checked for conflicts. Any conflict is resolved before anything else starts (`agentctl workspace` enforces this).
 
 **The stack** (`playbooks/implement.md`):
@@ -73,10 +73,10 @@ There is never more than one job per repo at a time.
 - **Steer the vision:** write in the vision issue's *Owner directives* section, or comment on it. The planner and the council treat what you write as binding. To see why a repo went a certain way, read the vision's *Direction* section and its `🤖 Council:` comments.
 - **Unblock:** answer `agent:needs-human` issues, then remove the label. If one is waiting on a decision, the digest says so, and answering the decision unblocks it.
 - **Stop a repo:** put `agent:paused` on its vision issue. Closing an umbrella PR without merging it pauses the repo automatically.
-- **Stop everything:** `agentctl pause`. Running jobs finish; `agentctl resume` restarts. To exclude a repo permanently, add it to `exclude` in `config.json`.
+- **Stop everything:** `agentctl pause`. Running jobs finish; `agentctl resume` restarts. To exclude a repo permanently, add it to `exclude` in `~/.agent-workflow/config.json`.
 
 ## Safety rails
-- **Isolation:** agents work in their own clones under `~/.agent-workflow/repos`, never in your checkouts in `~/Desktop/Grind`.
+- **Isolation:** agents work in their own clones under `~/.agent-workflow/repos`, never in your checkouts in `grindDir`.
 - **Nothing reaches `main` without you.** `agentctl stack merge` only merges `agent/imp-*` PRs into `agent/improvements` and refuses any other target.
 - **Memory:** heavy commands go through `agentctl heavy`. It runs one at a time machine-wide, waits for free RAM, and enforces a timeout.
 - **Quota pacing:**
@@ -89,7 +89,7 @@ There is never more than one job per repo at a time.
 - **Agent comments are marked.** Agents post through your GitHub account, so everything they write starts with 🤖. Your own comments (no 🤖) are treated as instructions.
 - **Untrusted input:** webhook calls carry only a job id, which must exist on disk. A forged or replayed call can't start work.
 - **Retries:** a job that stalls or fails twice marks its issue `agent:needs-human` instead of retrying forever.
-- **Eligible repos only:** repos you own with issues enabled. This repo (`build-workflow`) is **permanently** out of scope, and that's enforced in code, not just in `config.json`. Discovery marks it ineligible, selection never picks it, and cloning, syncing, stacking and merging all refuse it.
+- **Eligible repos only:** repos you own with issues enabled. This repo (`build-workflow`) is **permanently** out of scope, and that's enforced in code, not by config: it's recognized by every GitHub remote of your clone, so a fork and the repo it was forked from are both left alone. Discovery marks it ineligible, selection never picks it, and cloning, syncing, stacking and merging all refuse it.
 
 ## Set up from scratch
 **You need:**
@@ -101,14 +101,21 @@ There is never more than one job per repo at a time.
   - the Claude Code CLI (`claude`) and the Codex CLI (`codex`), both signed in
   - `flock` (util-linux) and `timeout` (coreutils)
 - **Your repos** cloned side by side in one folder (`grindDir`).
+- **For the council:** T3 providers for Claude, Codex and Antigravity (Gemini). The council runs without a member whose provider you don't have.
 - **Optional: a quota endpoint** at `quota.url` that returns `{"accounts":[{"provider":"claude"|"openai"|"antigravity","windows":[{"id","usedPct","resetsAt","windowSec"}]}]}`.
   - The owner runs `ai-quota-dashboard` for this. The Claude window ids are `five_hour` and `seven_day`; the Codex ones are `primary` and `secondary`. Antigravity's Gemini windows are the ones whose ids start with `gemini-`; Gemini 4 Argon's own `gemini-argon-*` bucket is ignored, since the council's Gemini member runs Gemini 4 Neon. Without a Gemini reading, councils run without the Gemini member. `seven_day` is required. A missing or null `five_hour` means the plan has no 5-hour cap (Anthropic stopped reporting one for Max in November 2026), so the 5-hour rules are skipped. If a 5-hour window comes back, as `five_hour` or as any model-scoped window 5 hours long, the fullest one applies again.
   - Without the endpoint, quota counts as unknown and only 1 worker runs.
 
 **Steps:**
-1. **Clone and configure.** Clone this repo anywhere; it's always excluded from its own loop. Edit `config.json` (see the table below), especially `owners`, `grindDir` and `quota.url`.
+1. **Clone.** Clone this repo, or your fork of it, anywhere; it's always excluded from its own loop. There's nothing in it to edit: it names no account and no folder. What's yours goes in `~/.agent-workflow/config.json`, which step 3 writes (see **Configuration** below).
 2. **Run the tests.** `bun install` installs dev dependencies only (types and TypeScript). Then run `bun test` and `bun run typecheck`.
-3. **Install.** `./install.sh` installs the `~/.local/bin/agentctl` wrapper, creates `~/.agent-workflow/`, and enables the `agent-pump` timer, with PATH taken from your machine. Until step 5, the pump just logs "not configured".
+3. **Install.** Run `./install.sh <folder>`, naming the folder that holds your repo checkouts (it asks if you leave it out). It:
+   - installs the `~/.local/bin/agentctl` wrapper and creates `~/.agent-workflow/`,
+   - writes your config there: `grindDir` is that folder, and `owners` is the account `gh` is logged in as,
+   - links the `council` skill (`skills/council/`) into `~/.claude/skills/`, unless you already have one,
+   - enables the `agent-pump` timer, with PATH taken from your machine. Until step 5, the pump just logs "not configured".
+
+   If your quota endpoint isn't at the default address, set `quota.url` in `~/.agent-workflow/config.json`.
 4. **Preview.** `agentctl repos --refresh` shows which repos are in scope, and `agentctl tick --dry-run` shows what would launch.
 5. **Create the control thread in T3 Code.**
    1. Add this repo as a project.
@@ -120,15 +127,21 @@ There is never more than one job per repo at a time.
 **Changing the worker model later:** reconfigure the control thread, then send it [`t3/recreate-agent-job.md`](t3/recreate-agent-job.md). T3 copies model settings when a schedule is created, so the webhook has to be recreated.
 
 **Machine notes:**
-- Workers follow `~/.claude/CLAUDE.md` if it exists. Put machine rules there: what not to touch, how to publish previews, memory limits.
+- Workers follow `~/.claude/CLAUDE.md` if it exists. Put machine rules there: what not to touch, how to publish previews, memory limits. Also list the services besides GitHub that this machine is logged in to (the `vercel` CLI, for example), so agents know they can use them.
 - The playbooks take the hostname and RAM from the machine itself.
 
-## config.json
+## Configuration
+Two files, the second on top of the first:
+- **`config.json` in the repo:** defaults that suit anyone. It names no account, repo or folder.
+- **`~/.agent-workflow/config.json`:** this machine's config. `agentctl init <folder>`, which `install.sh` runs, writes `grindDir`, `owners` and `exclude` there, and keeps whatever the file already says. Any other key from the table can go in it too and replaces the repo's value; `{"quota": {"url": "http://127.0.0.1:9000/api/quotas"}}` changes only the URL. Change this file, not the repo's, so pulling updates never conflicts with your setup.
+  - If it isn't valid JSON, `agentctl` stops with an error instead of running on the defaults, which exclude nothing.
+  - Coming from a version that kept these three keys in the repo's `config.json`: run `agentctl init <folder>` once, then copy your `exclude` list into the new file.
+
 | Key | Meaning |
 |---|---|
-| `grindDir` | Folder containing your repo checkouts. Every clone there with a GitHub origin is a candidate. |
-| `owners` | GitHub accounts whose repos are in scope. The first one is "the owner" whose non-🤖 comments are directives. |
-| `exclude` | `owner/repo` slugs to leave alone. This repo is always excluded anyway. |
+| `grindDir` | **This machine's config.** Folder containing your repo checkouts. Every clone there with a GitHub origin is a candidate. |
+| `owners` | **This machine's config.** GitHub accounts whose repos are in scope. The first one is "the owner" whose non-🤖 comments are directives. `agentctl init` fills in the account `gh` is logged in as; left empty, that account is looked up on every run. |
+| `exclude` | **This machine's config.** `owner/repo` slugs to leave alone. This repo is always excluded anyway. |
 | `maxWorkers`, `maxConcurrentPlans` | Concurrency limits (5 and 1). Owner settings, see below. |
 | `maxPlansPerDay` | Maximum plan launches per UTC day (12). Tasks, filed improvements and plan turns that act on your answered decisions continue after the cap. You can change it without editing this file: see *Owner settings* below. |
 | `minFreeMemMb` | Don't launch jobs or heavy commands below this much free RAM. Owner setting. |
@@ -148,14 +161,15 @@ agentctl overview        # per repo: open PRs, the umbrella and what's stacked i
 agentctl decide 3 "B"    # record your answer (also: resume#7, owner/repo#7; answer on stdin if omitted)
 agentctl tick --dry-run  # what it would launch right now
 agentctl repos           # which repos are eligible and why
-agentctl local-sync --all --check   # how your ~/Desktop/Grind checkouts compare with origin
+agentctl local-sync --all --check   # how your checkouts in grindDir compare with origin
 agentctl doctor          # check the setup
+agentctl init ~/code     # change the folder that holds your repos (this machine's config)
 journalctl --user -u agent-pump -n 50   # pump logs (also ~/.agent-workflow/logs/pump.log)
 ```
-- **`agentctl overview --json`** feeds the quota dashboard's pipeline overview. It's read-only: it doesn't write `state.json`, `decisions.json`, `decisions-index.json` or job records, and doesn't touch GitHub labels or issues. It covers the in-scope repos from the pump's cached discovery, with one batched `gh api graphql` call per run. Its "needs you" list comes from the same function as the digest's (`src/attention.ts`), so the two always agree. Neither lists anything for repos excluded in `config.json`.
-- **State** lives in `~/.agent-workflow/`: job records, clones, worktrees, logs, recorded decisions (`decisions.json`, plus the last digest's numbering in `decisions-index.json`), and the webhook URL in `secrets/`.
-- **Settings** live in `config.json`: workers, memory floor, stale timeout, stack size cap, quota reserve, and the Codex review model.
-- **Owner settings** override `config.json` at runtime without touching the repo. `agentctl set <name> <n>` (for example `agentctl set maxPlansPerDay 6` or `agentctl set reservePct 15`) validates a whole number and writes it to `~/.agent-workflow/settings.json`. Every `agentctl` command, including the pump's next tick, reads it on top of `config.json`. `agentctl settings [--json]` shows each value in effect, what `config.json` says, and how many plans launched today. The quota dashboard's pipeline settings use these two commands. A missing, unreadable or out-of-range entry in the file is ignored, so `config.json` applies. Tests read `config.json` only. The settings, all named flat in the file even when `config.json` keeps them under `quota`:
+- **`agentctl overview --json`** feeds the quota dashboard's pipeline overview. It's read-only: it doesn't write `state.json`, `decisions.json`, `decisions-index.json` or job records, and doesn't touch GitHub labels or issues. It covers the in-scope repos from the pump's cached discovery, with one batched `gh api graphql` call per run. Its "needs you" list comes from the same function as the digest's (`src/attention.ts`), so the two always agree. Neither lists anything for repos in your `exclude` list.
+- **State** lives in `~/.agent-workflow/`: job records, clones, worktrees, logs, recorded decisions (`decisions.json`, plus the last digest's numbering in `decisions-index.json`), this machine's `config.json` and `settings.json`, and the webhook URL in `secrets/`.
+- **Settings** live in `config.json`: workers, memory floor, stale timeout, stack size cap, quota reserve, and the Codex review model. To change one on this machine only, put it in `~/.agent-workflow/config.json`.
+- **Owner settings** override both config files at runtime, without editing either. `agentctl set <name> <n>` (for example `agentctl set maxPlansPerDay 6` or `agentctl set reservePct 15`) validates a whole number and writes it to `~/.agent-workflow/settings.json`. Every `agentctl` command, including the pump's next tick, reads it on top of the config files. `agentctl settings [--json]` shows each value in effect, what the config files say, and how many plans launched today. The quota dashboard's pipeline settings use these two commands. A missing, unreadable or out-of-range entry in the file is ignored, so the config files apply. Tests read the repo's `config.json` only. The settings, all named flat in the file even when `config.json` keeps them under `quota`:
 
   | Setting | Range | Meaning |
   |---|---|---|
@@ -175,7 +189,8 @@ journalctl --user -u agent-pump -n 50   # pump logs (also ~/.agent-workflow/logs
 ## Files
 - `agentctl.ts`, `src/`: the pump and worker helpers (Bun + TypeScript, no runtime deps).
 - `playbooks/`: what workers are told to do. `RUNBOOK.md` applies to every job, plus one file per mode.
-- `systemd/`, `install.sh`: the timer and the `~/.local/bin/agentctl` wrapper.
+- `systemd/`, `install.sh`: the timer, the `~/.local/bin/agentctl` wrapper and this machine's config.
+- `skills/council/`: the council skill that plan jobs convene. `install.sh` links it into `~/.claude/skills/`.
 - `t3/`: the exact T3 schedule prompts, the control-thread bootstrap message, and the message for recreating the webhook.
-- `tests/`: unit tests for quota pacing and projection, job selection, the PR review gate (including checks GitHub refused to start), local checkout sync, decisions (parsing, answer expansion, vision recording, digest, plan priority), the overview and its shared "needs you" list, roadmap status badges, and the self-exclusion guard (`bun test`, `bun run typecheck`).
+- `tests/`: unit tests for quota pacing and projection, job selection, the PR review gate (including checks GitHub refused to start), local checkout sync, decisions (parsing, answer expansion, vision recording, digest, plan priority), the overview and its shared "needs you" list, roadmap status badges, this machine's config, and the self-exclusion guard (`bun test`, `bun run typecheck`).
 - `breakdown.md`: the video analysis this workflow is based on.

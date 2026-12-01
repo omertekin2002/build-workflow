@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { configValue, loadConfig, OWNER_SETTINGS, parseOwnerSetting, readOwnerSettings, writeOwnerSetting } from "../src/config";
+import { configValue, readConfig, OWNER_SETTINGS, parseOwnerSetting, readOwnerSettings, writeOwnerSetting } from "../src/config";
 
 const dir = () => mkdtempSync(join(tmpdir(), "settings-test-"));
 
@@ -18,11 +18,11 @@ describe("owner settings", () => {
 
   test("reservePct overrides quota.reservePct and leaves the rest of quota alone", () => {
     const file = join(dir(), "settings.json");
-    const base = loadConfig(undefined, null);
+    const base = readConfig(undefined, null, null);
     writeOwnerSetting("reservePct", 7, file);
     writeOwnerSetting("maxPlansPerDay", 4, file);
     expect(readOwnerSettings(file)).toEqual({ reservePct: 7, maxPlansPerDay: 4 });
-    const cfg = loadConfig(undefined, file);
+    const cfg = readConfig(undefined, file, null);
     expect(cfg.quota).toEqual({ ...base.quota, reservePct: 7 });
     expect((cfg as Record<string, unknown>).reservePct).toBeUndefined();
     expect(configValue(cfg, "reservePct")).toBe(7);
@@ -30,7 +30,7 @@ describe("owner settings", () => {
   });
 
   test("every owner setting reads its config.json value, and an override lands where the pump reads it", () => {
-    const base = loadConfig(undefined, null);
+    const base = readConfig(undefined, null, null);
     for (const name of Object.keys(OWNER_SETTINGS) as (keyof typeof OWNER_SETTINGS)[]) {
       const { min, max } = OWNER_SETTINGS[name];
       const v = configValue(base, name);
@@ -38,7 +38,7 @@ describe("owner settings", () => {
       const file = join(dir(), "settings.json");
       const next = v === max ? min : v + 1;
       writeOwnerSetting(name, next, file);
-      const cfg = loadConfig(undefined, file);
+      const cfg = readConfig(undefined, file, null);
       expect(configValue(cfg, name)).toBe(next);
       expect(Object.keys(cfg).sort()).toEqual(Object.keys(base).sort());
       expect(Object.keys(cfg.quota).sort()).toEqual(Object.keys(base.quota).sort());
@@ -46,7 +46,7 @@ describe("owner settings", () => {
     const file = join(dir(), "settings.json");
     writeOwnerSetting("maxWorkers", 2, file);
     writeOwnerSetting("fiveHourStopPct", 80, file);
-    const cfg = loadConfig(undefined, file);
+    const cfg = readConfig(undefined, file, null);
     expect(cfg.maxWorkers).toBe(2);
     expect(cfg.quota.fiveHourStopPct).toBe(80);
     expect(typeof parseOwnerSetting("maxStaleMinutes", 5)).toBe("string");
@@ -56,12 +56,12 @@ describe("owner settings", () => {
   test("override config.json; bad files and entries are ignored", () => {
     const d = dir();
     const file = join(d, "settings.json");
-    expect(loadConfig(undefined, file).maxPlansPerDay).toBe(loadConfig(undefined, null).maxPlansPerDay);
+    expect(readConfig(undefined, file, null).maxPlansPerDay).toBe(readConfig(undefined, null, null).maxPlansPerDay);
     writeOwnerSetting("maxPlansPerDay", 3, file);
-    expect(loadConfig(undefined, file).maxPlansPerDay).toBe(3);
+    expect(readConfig(undefined, file, null).maxPlansPerDay).toBe(3);
     writeFileSync(file, JSON.stringify({ maxPlansPerDay: 500, maxWorkers: 99 }));
     expect(readOwnerSettings(file)).toEqual({});
-    expect(loadConfig(undefined, file).maxWorkers).toBe(loadConfig(undefined, null).maxWorkers);
+    expect(readConfig(undefined, file, null).maxWorkers).toBe(readConfig(undefined, null, null).maxWorkers);
     writeFileSync(file, "{not json");
     expect(readOwnerSettings(file)).toEqual({});
   });

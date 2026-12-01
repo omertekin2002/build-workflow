@@ -76,7 +76,7 @@ export function ownerAttention(inp: AttentionInput): Attention[] {
     out.push({
       kind: "local-checkout", repo: slug, title: "Local checkout out of sync with origin", detail: r.localSync!.detail, blocking,
       action: blocking
-        ? "Reconcile your ~/Desktop/Grind checkout with origin (merge or rebase, then push): agents skip this repo until then"
+        ? "Reconcile your local checkout with origin (merge or rebase, then push): agents skip this repo until then"
         : "Commit or stash the local changes so your checkout can fast-forward",
     });
   }

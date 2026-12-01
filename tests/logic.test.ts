@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { loadConfig } from "../src/config";
+import { readConfig, REPO_ROOT } from "../src/config";
 import type { IssueRef } from "../src/github";
 import { render } from "../src/jobs";
 import { assessQuota, projectWeek } from "../src/quota";
-import { parseSlug } from "../src/repos";
+import { isSelfRepo, parseSlug, selfSlugs } from "../src/repos";
 import { selectLaunches, type SelectInput } from "../src/select";
 import { JOB_ID_RE, newJobId, slugify, type Job, type RepoInfo } from "../src/store";
 
-const cfg = loadConfig(undefined, null); // config.json only, not the live owner settings
+const cfg = readConfig(undefined, null, null); // config.json only, not this machine's config or the live owner settings
 const NOW = Date.parse("2026-10-20T12:00:00Z");
 const H = 3_600_000;
 
@@ -251,16 +251,22 @@ describe("weekly projection gates new improvement ideas", () => {
 });
 
 describe("the pipeline's own repo is always out of scope", () => {
-  const SELF = "omertekin2002/build-workflow";
-  test("identified from its git remote and its path, case-insensitively", async () => {
-    const { isSelfRepo } = await import("../src/repos");
-    const { REPO_ROOT } = await import("../src/config");
-    expect(isSelfRepo(SELF)).toBe(true);
-    expect(isSelfRepo("OmerTekin2002/Build-Workflow")).toBe(true);
+  // Taken from this checkout's own GitHub remotes, so the tests hold in anyone's clone: a fork's clone names
+  // the fork, plus the repo it was forked from if that's a remote too. A copy with no GitHub remote is known by its path only.
+  const SELF = selfSlugs()[0];
+  const withRemote = test.skipIf(!SELF);
+  test("identified from its path", () => {
     expect(isSelfRepo(REPO_ROOT)).toBe(true);
-    expect(isSelfRepo("omertekin2002/SignLoop")).toBe(false);
+    expect(isSelfRepo("someone/some-other-repo")).toBe(false);
   });
-  test("selection never picks it, even if it's marked eligible and has queued issues", () => {
+  withRemote("identified from every git remote, case-insensitively", () => {
+    for (const slug of selfSlugs()) {
+      expect(isSelfRepo(slug)).toBe(true);
+      expect(isSelfRepo(slug.toUpperCase())).toBe(true);
+    }
+    expect(isSelfRepo(`${SELF.split("/")[0]}/some-other-repo`)).toBe(false);
+  });
+  withRemote("selection never picks it, even if it's marked eligible and has queued issues", () => {
     const r = selectLaunches(base({
       repos: [repo(SELF)],
       ready: [issue(SELF, 1, ["agent:ready"])],
@@ -268,12 +274,13 @@ describe("the pipeline's own repo is always out of scope", () => {
     }));
     expect(r.launches).toEqual([]);
   });
-  test("git-touching helpers refuse it", async () => {
+  withRemote("git-touching helpers refuse it by name", async () => {
     const { ensureClone } = await import("../src/workspace");
-    const { syncLocalCheckout } = await import("../src/localsync");
-    const { REPO_ROOT } = await import("../src/config");
     expect(() => ensureClone(SELF)).toThrow(/out of scope/);
-    const res = syncLocalCheckout({ ...repo(SELF), localPath: REPO_ROOT });
+  });
+  test("syncing its checkout is refused", async () => {
+    const { syncLocalCheckout } = await import("../src/localsync");
+    const res = syncLocalCheckout({ ...repo("someone/build-workflow"), localPath: REPO_ROOT });
     expect(res.blocking).toBe(true);
     expect(res.detail).toMatch(/out of scope/);
   });

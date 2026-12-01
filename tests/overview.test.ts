@@ -2,13 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownerAttention } from "../src/attention";
-import { loadConfig, REPO_ROOT } from "../src/config";
+import { readConfig, REPO_ROOT } from "../src/config";
 import type { Decision } from "../src/decisions";
 import type { IssueRef } from "../src/github";
 import { buildOverview, issueState, jobView, overviewQuery, type OverviewInput } from "../src/overview";
 import type { Job, RepoInfo } from "../src/store";
 
-const cfg = { ...loadConfig(undefined, null), owners: ["o"], exclude: ["o/gone"], stackBranch: "agent/improvements", staleMinutes: 60, launchTimeoutMinutes: 15 };
+const cfg = { ...readConfig(undefined, null, null), owners: ["o"], exclude: ["o/gone"], stackBranch: "agent/improvements", staleMinutes: 60, launchTimeoutMinutes: 15 };
 const NOW = Date.parse("2026-10-26T12:00:00Z");
 const iso = (hoursAgo: number) => new Date(NOW - hoursAgo * 3_600_000).toISOString();
 

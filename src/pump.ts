@@ -133,7 +133,7 @@ async function tickOnce(dryRun: boolean) {
 
   // Pick launches, re-selecting whenever a candidate turns out to be unusable:
   //  - a plan whose repo's last filed improvement isn't stacked/closed yet (GitHub search can lag), or
-  //  - a repo whose local checkout in ~/Desktop/Grind can't be brought in sync with origin.
+  //  - a repo whose local checkout in grindDir can't be brought in sync with origin.
   let sel = select();
   for (let i = 0; i < repos.length * 2 + 2; i++) {
     let retry = false;
