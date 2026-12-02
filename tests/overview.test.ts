@@ -5,7 +5,7 @@ import { ownerAttention } from "../src/attention";
 import { loadConfig, REPO_ROOT } from "../src/config";
 import type { Decision } from "../src/decisions";
 import type { IssueRef } from "../src/github";
-import { buildOverview, issueState, jobView, overviewQuery, type OverviewInput } from "../src/overview";
+import { askGithub, buildOverview, issueState, jobView, overviewQueries, type OverviewInput } from "../src/overview";
 import type { Job, RepoInfo } from "../src/store";
 
 const cfg = { ...loadConfig(undefined, null), owners: ["o"], exclude: ["o/gone"], stackBranch: "agent/improvements", staleMinutes: 60, launchTimeoutMinutes: 15 };
@@ -46,16 +46,33 @@ describe("ownerAttention (shared with the digest)", () => {
   });
 });
 
-describe("overview query", () => {
-  test("one block per repo plus the digest's label searches, with names quoted", () => {
-    const text = overviewQuery(["o/a", 'o/we"ird'], ["o"], "agent/improvements", "2026-10-19T12:00:00.000Z");
+describe("overview queries", () => {
+  const queries = overviewQueries(["o/a", 'o/we"ird'], ["o"], "agent/improvements", "2026-10-19T12:00:00.000Z");
+  test("one request with a block per repo, with names quoted", () => {
+    const text = queries.repos!;
     expect(text).toContain('r0: repository(owner: "o", name: "a")');
     expect(text).toContain('r1: repository(owner: "o", name: "we\\"ird")');
     expect(text).toContain('headRefName: "agent/improvements"');
     expect(text).toContain('filterBy: {since: "2026-10-19T12:00:00.000Z"}');
+    expect(text).not.toContain("search(");
+    expect(overviewQueries([], ["o"], "agent/improvements", "2026-10-19T12:00:00.000Z").repos).toBeNull(); // `query { }` isn't valid GraphQL
+  });
+  test("each of the digest's label searches is its own request", () => {
+    expect(queries.searches.map((s) => s.label)).toEqual(["agent:needs-human", "agent:review", "agent:stacked", "agent:decision"]);
     // The same query gh search issues --owner o --state open --label … sends for the digest.
-    expect(text).toContain('needs0: search(type: ISSUE, first: 100, query: "label:agent:needs-human state:open type:issue user:o")');
-    expect(text).toMatch(/decision0: search\([^\n]*\.\.\.Hit \.\.\. on Issue \{ body \}/);
+    expect(queries.searches[0].query).toContain('needs0: search(type: ISSUE, first: 100, query: "label:agent:needs-human state:open type:issue user:o")');
+    expect(queries.searches[3].query).toMatch(/decision0: search\([^\n]*\.\.\.Hit \.\.\. on Issue \{ body \}/);
+    for (const s of queries.searches) {
+      expect(s.query.match(/search\(/g)).toHaveLength(1);
+      expect(s.query).not.toContain("repository(");
+      // GitHub rejects a request that defines a fragment it doesn't use, or uses one it doesn't define.
+      expect(s.query).toContain("fragment Hit on Issue");
+      expect(s.query).not.toContain("fragment Pr");
+    }
+    expect(queries.repos).toContain("fragment Pr on PullRequest");
+    expect(queries.repos).not.toContain("fragment Hit");
+    expect(overviewQueries(["o/a"], ["o", "p"], "agent/improvements", "2026-10-19T12:00:00.000Z").searches.map((s) => s.query.match(/(\w+): search/)![1]))
+      .toEqual(["needs0", "review0", "stacked0", "decision0", "needs1", "review1", "stacked1", "decision1"]);
   });
 });
 
@@ -185,6 +202,51 @@ describe("buildOverview", () => {
     expect(o.repos.every((r) => !r.available && r.error === "GitHub unavailable")).toBe(true);
     expect(o.attention.map((a) => a.kind)).toEqual(["local-checkout"]);
     expect(o.repos[0].jobs.active).toHaveLength(1);
+  });
+
+  describe("askGithub: the separate answers joined into one record", () => {
+    const queries = overviewQueries(["o/a", "o/b"], ["o"], "agent/improvements", iso(24 * 7));
+    const keyOf = (query: string) => query.match(/(\w+): search/)?.[1];
+    const answer = (query: string) => {
+      const key = keyOf(query);
+      return key ? { data: { [key]: gh[key] }, errors: [] } : { data: { r0: gh.r0, r1: null }, errors: [{ message: "Could not resolve to a Repository with the name 'o/b'.", path: ["r1"] }] };
+    };
+    const failing = (...keys: string[]) => async (query: string) => {
+      if (keys.includes(keyOf(query) ?? "repos")) throw new Error("gh api graphql failed (1): gh: HTTP 502");
+      return answer(query);
+    };
+
+    test("every request answered: the same overview as one record with everything in it", async () => {
+      const sent: string[] = [];
+      const joined = await askGithub(queries, async (query) => (sent.push(query), answer(query)));
+      expect(sent).toHaveLength(5);
+      expect(buildOverview(input(joined))).toEqual(buildOverview(input()));
+    });
+
+    test("a search that fails leaves the repos as they are, and \"needs you\" with local items only", async () => {
+      const o = buildOverview(input({ ...(await askGithub(queries, failing("stacked0"))),
+        state: { repos: { "o/a": { localSync: { status: "error", detail: "git fetch failed", at: iso(1) } } }, plansByDay: {} } }));
+      expect(o.github).toEqual({ available: false, errors: ["Could not resolve to a Repository with the name 'o/b'.", "agent:stacked search: gh api graphql failed (1): gh: HTTP 502"], truncated: [] });
+      expect(o.attention.map((a) => a.kind)).toEqual(["local-checkout"]);
+      expect(o.repos[0]).toMatchObject({ available: true, umbrella: { number: 20 }, openPrCount: 3 });
+      expect(o.repos[0].issues.stacked.map((i) => i.number)).toEqual([6, 7]);
+    });
+
+    test("without the repos the searches aren't used: they'd list stacked work as having no umbrella PR", async () => {
+      const joined = await askGithub(queries, failing("repos"));
+      expect(joined).toEqual({ gh: null, ghErrors: [{ message: "repos: gh api graphql failed (1): gh: HTTP 502" }] });
+      const o = buildOverview(input(joined));
+      expect(o.github.available).toBe(false);
+      expect(o.attention).toEqual([]);
+    });
+
+    test("no repos in scope: only the searches are sent", async () => {
+      const sent: string[] = [];
+      const joined = await askGithub(overviewQueries([], ["o"], "agent/improvements", iso(24 * 7)), async (query) => (sent.push(query), answer(query)));
+      expect(sent).toHaveLength(4);
+      expect(Object.keys(joined.gh!).sort()).toEqual(["decision0", "needs0", "review0", "stacked0"]);
+      expect(joined.ghErrors).toEqual([]);
+    });
   });
 
   test("a search with more results than it returned is reported as truncated", () => {

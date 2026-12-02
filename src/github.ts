@@ -1,4 +1,4 @@
-import { run, runOk } from "./sh";
+import { run, runAsync, runOk, type Result } from "./sh";
 
 export const LABELS: Record<string, { color: string; description: string }> = {
   "agent:ready": { color: "0E8A16", description: "Approved for an agent: it opens a PR to the default branch" },
@@ -78,13 +78,23 @@ export function prView(repo: string, n: number): PrInfo & { mergeable: string } 
 
 export type GraphqlResult = { data: Record<string, any> | null; errors: { message: string; path?: (string | number)[] }[] };
 
-/** One `gh api graphql` call. Partial results come back with their errors; a failed call throws. */
-export function graphql(query: string, timeoutMs = 60_000): GraphqlResult {
-  const r = run(["gh", "api", "graphql", "--input", "-"], { input: JSON.stringify({ query }), timeoutMs });
+const GRAPHQL = ["gh", "api", "graphql", "--input", "-"];
+
+function graphqlResult(r: Result): GraphqlResult {
   let body: any = null;
   try {
     body = JSON.parse(r.stdout);
   } catch {}
   if (!body || typeof body !== "object") throw new Error(`gh api graphql failed (${r.code}): ${(r.stderr || r.stdout).trim().slice(0, 300)}`);
   return { data: body.data ?? null, errors: Array.isArray(body.errors) ? body.errors : [] };
+}
+
+/** One `gh api graphql` call. Partial results come back with their errors; a failed call throws. */
+export function graphql(query: string, timeoutMs = 60_000): GraphqlResult {
+  return graphqlResult(run(GRAPHQL, { input: JSON.stringify({ query }), timeoutMs }));
+}
+
+/** `graphql` without blocking, for requests sent side by side. */
+export async function graphqlAsync(query: string, timeoutMs = 60_000): Promise<GraphqlResult> {
+  return graphqlResult(await runAsync(GRAPHQL, { input: JSON.stringify({ query }), timeoutMs }));
 }

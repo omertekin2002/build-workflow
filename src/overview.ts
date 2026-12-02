@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { PATHS, type Config } from "./config";
 import { ownerAttention, type Attention } from "./attention";
 import { clip, isExcluded, pendingDecisions, toDecisions, type Recorded } from "./decisions";
-import { graphql, type IssueRef } from "./github";
+import { graphqlAsync, type GraphqlResult, type IssueRef } from "./github";
 import { freshRepoStates } from "./localsync";
 import { readCiBlocked, recentCiBlocked, type CiBlocked } from "./prwait";
 import { readWebhook } from "./pump";
@@ -12,8 +12,9 @@ import { ACTIVE, listJobs, loadState, type Job, type RepoInfo, type State } from
 /**
  * `agentctl overview --json`: the whole pipeline per in-scope repo, for the quota dashboard.
  * Read-only: it never writes state.json, decisions.json, decisions-index.json or job records, and never
- * edits GitHub. All GitHub data comes from one batched GraphQL call. "Needs you" is `ownerAttention`,
- * the same function the digest renders, fed from the same label searches.
+ * edits GitHub. The repos come from one batched GraphQL request and each label search from its own, all
+ * sent at once. "Needs you" is `ownerAttention`, the same function the digest renders, fed from the same
+ * label searches.
  */
 
 export const OVERVIEW_VERSION = 1;
@@ -23,8 +24,14 @@ type SearchKind = keyof typeof SEARCHES;
 
 const q = (s: string) => JSON.stringify(s);
 
-/** The GraphQL query: one block per in-scope repo (r0, r1, …) plus the digest's label searches per owner. */
-export function overviewQuery(repos: string[], owners: string[], stackBranch: string, since: string): string {
+export type OverviewQueries = { repos: string | null; searches: { label: string; query: string }[] };
+
+/**
+ * The GraphQL requests: one with a block per in-scope repo (r0, r1, …), and one for each of the digest's
+ * label searches per owner (needs0, …). The searches go separately because GitHub ends a GraphQL request
+ * after 10 seconds with HTTP 502, and when its issue search is slow they pass that together but not alone.
+ */
+export function overviewQueries(repos: string[], owners: string[], stackBranch: string, since: string): OverviewQueries {
   const repoBlocks = repos.map((slug, i) => {
     const [owner, name] = slug.split("/");
     return `r${i}: repository(owner: ${q(owner)}, name: ${q(name)}) {
@@ -39,13 +46,36 @@ export function overviewQuery(repos: string[], owners: string[], stackBranch: st
   });
   // Same queries as searchOpenIssues (the digest's source), so both see the same items.
   const searches = owners.flatMap((owner, j) =>
-    (Object.entries(SEARCHES) as [SearchKind, string][]).map(([kind, label]) =>
-      `${kind}${j}: search(type: ISSUE, first: 100, query: ${q(`label:${label} state:open type:issue user:${owner}`)}) { issueCount nodes { ...Hit${kind === "decision" ? " ... on Issue { body }" : ""} } }`));
-  return `query {
-  ${[...repoBlocks, ...searches].join("\n  ")}
+    (Object.entries(SEARCHES) as [SearchKind, string][]).map(([kind, label]) => ({
+      label,
+      query: `query {
+  ${kind}${j}: search(type: ISSUE, first: 100, query: ${q(`label:${label} state:open type:issue user:${owner}`)}) { issueCount nodes { ...Hit${kind === "decision" ? " ... on Issue { body }" : ""} } }
 }
-fragment Pr on PullRequest { number title url baseRefName headRefName isDraft createdAt updatedAt reviewDecision author { login } }
-fragment Hit on Issue { number title url createdAt updatedAt repository { nameWithOwner } labels(first: 20) { nodes { name } } }`;
+fragment Hit on Issue { number title url createdAt updatedAt repository { nameWithOwner } labels(first: 20) { nodes { name } } }`,
+    })));
+  const repoQuery = `query {
+  ${repoBlocks.join("\n  ")}
+}
+fragment Pr on PullRequest { number title url baseRefName headRefName isDraft createdAt updatedAt reviewDecision author { login } }`;
+  return { repos: repoBlocks.length ? repoQuery : null, searches };
+}
+
+/** Sends the overview's requests side by side and joins the answers into the one record buildOverview reads. */
+export async function askGithub(queries: OverviewQueries, send: (query: string) => Promise<GraphqlResult> = graphqlAsync): Promise<Pick<OverviewInput, "gh" | "ghErrors">> {
+  const ask = async (what: string, query: string): Promise<GraphqlResult> => {
+    try {
+      return await send(query);
+    } catch (e) {
+      return { data: null, errors: [{ message: `${what}: ${(e as Error).message}` }] };
+    }
+  };
+  const [repos, ...searches] = await Promise.all([
+    queries.repos ? ask("repos", queries.repos) : { data: {}, errors: [] },
+    ...queries.searches.map((s) => ask(`${s.label} search`, s.query)),
+  ]);
+  // A stacked issue is listed with its repo's umbrella PR, so searches without the repos would say that PR isn't open.
+  const gh = repos.data ? Object.assign({}, repos.data, ...searches.map((s) => s.data ?? {})) : null;
+  return { gh, ghErrors: [repos, ...searches].flatMap((r) => r.errors) };
 }
 
 // ---------------------------------------------------------------- output types
@@ -287,21 +317,13 @@ export function scopeRepos(cfg: Config, state: State): { repos: RepoInfo[]; cach
   return { repos, cachedAt: cached?.at ?? null };
 }
 
-export function collectOverview(cfg: Config, windowDays = 7): Overview {
+export async function collectOverview(cfg: Config, windowDays = 7): Promise<Overview> {
   const now = Date.now();
   const stored = loadState(); // read only: never saved
   const { repos, cachedAt } = scopeRepos(cfg, stored);
   // A checkout the owner has fixed since the pump last synced it shouldn't still be listed as needing them.
   const state = { ...stored, repos: freshRepoStates(stored.repos, repos) };
-  let gh: Record<string, any> | null = null;
-  let ghErrors: OverviewInput["ghErrors"] = [];
-  try {
-    const r = graphql(overviewQuery(repos.map((x) => x.slug), cfg.owners, cfg.stackBranch, new Date(now - windowDays * DAY).toISOString()));
-    gh = r.data;
-    ghErrors = r.errors;
-  } catch (e) {
-    ghErrors = [{ message: (e as Error).message }];
-  }
+  const { gh, ghErrors } = await askGithub(overviewQueries(repos.map((x) => x.slug), cfg.owners, cfg.stackBranch, new Date(now - windowDays * DAY).toISOString()));
   return buildOverview({
     cfg, now, windowDays, repos, reposCachedAt: cachedAt, gh, ghErrors, jobs: listJobs(), state,
     pending: Object.fromEntries(Object.entries(pendingDecisions()).filter(([r]) => !isExcluded(cfg, r))),

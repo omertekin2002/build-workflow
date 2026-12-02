@@ -130,7 +130,7 @@ async function main() {
       return console.log(await digest(cfg, Number(flag("--hours") ?? 24)));
     case "overview": {
       const days = Number(flag("--days") ?? 7);
-      const o = collectOverview(cfg, Number.isFinite(days) && days > 0 ? days : 7);
+      const o = await collectOverview(cfg, Number.isFinite(days) && days > 0 ? days : 7);
       if (bool("--json")) return console.log(JSON.stringify(o));
       console.log(`${o.attention.length} item(s) need you${o.github.available ? "" : " (GitHub unavailable: local items only)"}`);
       for (const a of o.attention) console.log(`  ${a.kind.padEnd(14)} ${a.repo}${a.number ? `#${a.number}` : ""}  ${a.title}\n${" ".repeat(17)}→ ${a.action}`);

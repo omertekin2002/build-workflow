@@ -15,6 +15,20 @@ export function run(cmd: string[], opts: { cwd?: string; input?: string; timeout
   return { code: p.exitCode ?? 124, stdout: p.stdout.toString(), stderr: p.stderr.toString() };
 }
 
+/** `run` without blocking, so several commands can be in flight at once. */
+export async function runAsync(cmd: string[], opts: { cwd?: string; input?: string; timeoutMs?: number } = {}): Promise<Result> {
+  const p = Bun.spawn(cmd, {
+    cwd: opts.cwd,
+    stdin: opts.input !== undefined ? Buffer.from(opts.input) : "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: opts.timeoutMs,
+  });
+  const [stdout, stderr] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+  await p.exited;
+  return { code: p.exitCode ?? 124, stdout, stderr };
+}
+
 export function runOk(cmd: string[], opts: { cwd?: string; input?: string; timeoutMs?: number } = {}): string {
   const r = run(cmd, opts);
   if (r.code !== 0) throw new Error(`${cmd.join(" ")} failed (${r.code}): ${(r.stderr || r.stdout).trim()}`);
