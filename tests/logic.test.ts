@@ -137,11 +137,11 @@ const base = (over: Partial<SelectInput> = {}): SelectInput => ({
 
 describe("selectLaunches", () => {
   test("owner-approved tasks come before improvements, one job per repo", () => {
-    const { launches, pipelineEmpty } = selectLaunches(base({
+    const { launches, waiting } = selectLaunches(base({
       ready: [issue("o/a", 1, ["agent:ready"])],
       improvements: [issue("o/a", 2, ["agent:improvement"]), issue("o/b", 3, ["agent:improvement"])],
     }));
-    expect(pipelineEmpty).toBe(false);
+    expect(waiting).toEqual(["o/a#2"]);
     expect(launches.map((l) => `${l.mode}:${l.repo}#${l.issue}`)).toEqual(["task:o/a#1", "implement:o/b#3"]);
   });
   test("skips claimed, stacked, blocked, busy and recently handled issues", () => {
@@ -157,13 +157,33 @@ describe("selectLaunches", () => {
     }));
     expect(launches.filter((l) => l.mode !== "plan")).toEqual([]);
   });
-  test("plans only when the pipeline is empty, never-planned repos first, then CI and activity", () => {
-    const { launches, pipelineEmpty } = selectLaunches(base({
+  test("improvement turns: never-planned repos first, then CI and activity", () => {
+    const { launches } = selectLaunches(base({
       repos: [repo("o/a"), repo("o/b", { hasWorkflows: true }), repo("o/c", { pushedAt: "2026-10-19" })],
       state: { repos: { "o/a": { lastPlannedAt: "2026-10-19T00:00:00Z" } }, plansByDay: {} },
     }));
-    expect(pipelineEmpty).toBe(true);
-    expect(launches).toEqual([{ mode: "plan", repo: "o/b", reason: "pipeline empty: improvement turn" }]); // maxConcurrentPlans = 1
+    expect(launches).toEqual([{ mode: "plan", repo: "o/b", reason: "improvement turn" }]); // maxConcurrentPlans = 1
+  });
+  test("work waiting behind a job in its own repo doesn't hold back improvement turns elsewhere", () => {
+    // o/a runs #1; #2 (filed in the same turn) can't start until it finishes. The free slot goes to a plan.
+    const { launches, waiting } = selectLaunches(base({
+      jobs: [job("o/a", { issue: 1 })],
+      improvements: [issue("o/a", 1, ["agent:improvement", "agent:working"]), issue("o/a", 2, ["agent:improvement"])],
+    }));
+    expect(waiting).toEqual(["o/a#2"]);
+    expect(launches).toEqual([{ mode: "plan", repo: "o/b", reason: "improvement turn" }]);
+  });
+  test("a plan can take a slot an improvement left free in the same tick", () => {
+    const { launches } = selectLaunches(base({ improvements: [issue("o/a", 1, ["agent:improvement"])] }));
+    expect(launches.map((l) => `${l.mode}:${l.repo}`)).toEqual(["implement:o/a", "plan:o/b"]);
+  });
+  test("work waiting for a free slot still comes before any improvement turn", () => {
+    const { launches, waiting } = selectLaunches(base({
+      slots: 1,
+      improvements: [issue("o/a", 1, ["agent:improvement"]), issue("o/b", 2, ["agent:improvement"])],
+    }));
+    expect(waiting).toEqual([]);
+    expect(launches.map((l) => `${l.mode}:${l.repo}#${l.issue}`)).toEqual(["implement:o/a#1"]);
   });
   test("no improvement turn while a filed improvement is unstacked, the stack is full, or the repo is paused", () => {
     const stacked = Array.from({ length: cfg.maxStackedPerRepo }, (_, i) => issue("o/b", 100 + i, ["agent:stacked"]));
@@ -178,7 +198,7 @@ describe("selectLaunches", () => {
   test("allows the last daily plan, then stops at or above the cap", () => {
     const day = new Date(NOW).toISOString().slice(0, 10);
     const r = selectLaunches(base({ state: { repos: {}, plansByDay: { [day]: cfg.maxPlansPerDay - 1 } } }));
-    expect(r.launches).toEqual([{ mode: "plan", repo: "o/a", reason: "pipeline empty: improvement turn" }]);
+    expect(r.launches).toEqual([{ mode: "plan", repo: "o/a", reason: "improvement turn" }]);
     for (const count of [cfg.maxPlansPerDay, cfg.maxPlansPerDay + 1]) {
       expect(selectLaunches(base({ state: { repos: {}, plansByDay: { [day]: count } } })).launches).toEqual([]);
     }

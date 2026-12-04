@@ -194,10 +194,13 @@ describe("acting on answered decisions", () => {
     expect(selectLaunches(base({ state })).launches.map((l) => l.repo)).toEqual(["o/b"]);
     expect(selectLaunches(base({ state, answered: {} })).launches).toEqual([]);
   });
-  test("it fills a free slot even while other work is queued; ordinary turns wait for an empty queue", () => {
+  test("it fills a slot the queued work leaves free, like an ordinary turn, but never takes one from it", () => {
     const improvements = [{ repo: "o/a", number: 9, title: "x", labels: ["agent:improvement"], createdAt: "2026-10-01T00:00:00Z", url: "u" }];
-    expect(selectLaunches(base({ slots: 2, improvements })).launches.map((l) => `${l.mode} ${l.repo}`)).toEqual(["implement o/a", "plan o/b"]);
-    expect(selectLaunches(base({ slots: 2, improvements, answered: {} })).launches.map((l) => l.mode)).toEqual(["implement"]);
+    expect(selectLaunches(base({ slots: 2, improvements })).launches.map((l) => `${l.mode} ${l.repo}: ${l.reason}`))
+      .toEqual(["implement o/a: filed improvement", "plan o/b: acting on 2 owner decision(s)"]);
+    expect(selectLaunches(base({ slots: 2, improvements, answered: {} })).launches.map((l) => `${l.mode} ${l.repo}: ${l.reason}`))
+      .toEqual(["implement o/a: filed improvement", "plan o/b: improvement turn"]);
+    expect(selectLaunches(base({ slots: 1, improvements })).launches.map((l) => l.mode)).toEqual(["implement"]);
   });
   test("it still respects quota pacing and the one-plan-at-a-time limit", () => {
     expect(selectLaunches(base({ planAllowed: false })).launches).toEqual([]);

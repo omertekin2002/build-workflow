@@ -9,7 +9,7 @@ This keeps at least one agent working on something valuable in the repos cloned 
 agent:ready ────────► task job ────► PR into main ───────► you merge
 agent:improvement ──► implement ──► PR into agent/improvements ─► squash-merged by the agent
                                                    │
-          nothing queued? ──► plan job             └─► umbrella PR agent/improvements → main ─► you merge
+          free slot left? ──► plan job             └─► umbrella PR agent/improvements → main ─► you merge
           ("improvement turn") files the next agent:improvement issue
 ```
 
@@ -19,10 +19,10 @@ agent:improvement ──► implement ──► PR into agent/improvements ─�
 3. Fills free slots in priority order:
    1. **task:** issues you labeled `agent:ready`.
    2. **implement:** improvement issues filed by the planner.
-   3. **plan:** only when 1 and 2 are both empty, the improvement turn for the repo that has waited longest.
+   3. **plan:** with the slots 1 and 2 leave free, the improvement turn for the repo that has waited longest.
 4. Launches each job as a fresh T3 thread through a T3 webhook. Each thread runs `agentctl job brief <id>` and follows the playbook it prints (`playbooks/`).
 
-There is never more than one job per repo at a time.
+There is never more than one job per repo at a time. A task or improvement whose repo already has a job waits for that job, and the slot it can't use goes to the next item, or to a plan turn in another repo.
 
 **The improvement turn** (`playbooks/plan.md`):
 - The planner keeps a vision issue in each repo, labeled `agent:vision`, describing the repo's **ultimate form**: what it would be once its value is maximized. It also records an honest assessment of where the repo is today, a roadmap, and what only you can unblock. Roadmap items link the issues filed for them, and the pump refreshes their status on every tick (`#12 (📦 stacked)`, and `✅ Done — ` on an item once all its work has landed), so the roadmap doesn't go stale between plan turns.

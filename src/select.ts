@@ -32,11 +32,13 @@ const has = (labels: string[], ...names: string[]) => names.some((n) => labels.i
  *   1. task      - owner-approved issues (agent:ready)
  *   2. implement - filed improvements not yet stacked (agent:improvement)
  *   3. plan      - acting on owner decisions: for repos with answered decisions not yet acted on.
- *                  Not limited by the daily plan cap, and doesn't wait for 1 and 2 to be empty.
- *   4. plan      - only when 1 and 2 are empty: the improvement turn for the next repo
- * At most one active job per repo, so stacked work never races itself.
+ *                  Not limited by the daily plan cap.
+ *   4. plan      - the improvement turn for the next repo, within the daily plan cap
+ * Plans only get the slots that 1 and 2 leave free. At most one active job per repo, so stacked work never
+ * races itself: a task or improvement whose repo already has a job waits for that job, not for a slot, and
+ * doesn't hold back improvement turns in other repos (`waiting` lists them).
  */
-export function selectLaunches(inp: SelectInput): { launches: Launch[]; pipelineEmpty: boolean } {
+export function selectLaunches(inp: SelectInput): { launches: Launch[]; waiting: string[] } {
   const { cfg, now, jobs } = inp;
   const eligible = new Map(inp.repos.filter((r) => !isSelfRepo(r.slug)).map((r) => [r.slug.toLowerCase(), r]));
   const active = jobs.filter((j) => ACTIVE.includes(j.status));
@@ -69,22 +71,25 @@ export function selectLaunches(inp: SelectInput): { launches: Launch[]; pipeline
     ...tasks.map((i) => ({ mode: "task" as const, repo: eligible.get(i.repo.toLowerCase())!.slug, issue: i.number, title: i.title, reason: "owner-approved issue" })),
     ...impls.map((i) => ({ mode: "implement" as const, repo: eligible.get(i.repo.toLowerCase())!.slug, issue: i.number, title: i.title, reason: "filed improvement" })),
   ];
+  const waiting: string[] = [];
   for (const l of queue) {
-    if (launches.length >= inp.slots) break;
-    if (busy.has(l.repo.toLowerCase())) continue;
+    if (busy.has(l.repo.toLowerCase())) {
+      waiting.push(`${l.repo}#${l.issue}`);
+      continue;
+    }
+    if (launches.length >= inp.slots) continue;
     launches.push(l);
     busy.add(l.repo.toLowerCase());
   }
-
-  const pipelineEmpty = queue.length === 0;
-  if (launches.length >= inp.slots) return { launches, pipelineEmpty };
+  // Out of slots: queued tasks and improvements come before any improvement turn.
+  if (launches.length >= inp.slots) return { launches, waiting };
 
   // The improvement turn. Already-filed issues (above) keep going even when quota is tight;
   // only new planning waits for the weekly projection to fit the budget again.
-  if (!inp.planAllowed) return { launches, pipelineEmpty };
+  if (!inp.planAllowed) return { launches, waiting };
   const activePlans = active.filter((j) => j.mode === "plan").length;
   const plansToday = inp.state.plansByDay[dayKey(new Date(now))] ?? 0;
-  if (activePlans >= cfg.maxConcurrentPlans) return { launches, pipelineEmpty };
+  if (activePlans >= cfg.maxConcurrentPlans) return { launches, waiting };
   // Owner decisions waiting to be acted on are the owner's own work, like tasks: they skip the daily cap.
   const answered = (r: RepoInfo) => (inp.answered?.[r.slug] ?? 0) > 0;
 
@@ -123,12 +128,12 @@ export function selectLaunches(inp: SelectInput): { launches: Launch[]; pipeline
     if (answered(r)) {
       launches.push({ mode: "plan", repo: r.slug, reason: `acting on ${inp.answered![r.slug]} owner decision(s)` });
     } else {
-      // Ordinary improvement turns: only when nothing else is queued, and within the daily cap.
-      if (!pipelineEmpty || capLeft <= 0) continue;
-      launches.push({ mode: "plan", repo: r.slug, reason: "pipeline empty: improvement turn" });
+      // Ordinary improvement turns: within the daily cap.
+      if (capLeft <= 0) continue;
+      launches.push({ mode: "plan", repo: r.slug, reason: "improvement turn" });
       capLeft--;
     }
     room--;
   }
-  return { launches, pipelineEmpty };
+  return { launches, waiting };
 }

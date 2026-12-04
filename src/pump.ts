@@ -178,7 +178,7 @@ async function tickOnce(dryRun: boolean) {
     sel = select();
   }
   Object.assign(status, {
-    pipelineEmpty: sel.pipelineEmpty,
+    waitingBehindJob: sel.waiting,
     planAllowed: projection.planAllowed,
     queue: { ready: ready.length, improvements: improvements.length, stacked: stacked.length, pausedRepos: [...pausedRepos] },
     localSync: Object.fromEntries([...synced].map(([k, v]) => [k, `${v.status}: ${v.detail}`])),
@@ -188,11 +188,11 @@ async function tickOnce(dryRun: boolean) {
   let launched = 0;
   for (const l of sel.launches) if (await launch(cfg, state, l, quota, webhook!, repos)) launched++;
   for (const d of Object.keys(state.plansByDay)) if (Date.parse(d) < now - 14 * 86_400_000) delete state.plansByDay[d];
-  const idleWhy = !sel.pipelineEmpty || projection.planAllowed
+  const idleWhy = projection.planAllowed
     ? ""
     : Number.isNaN(projection.projectedPct)
-      ? ` (queue empty; no new improvement ideas without a fresh quota reading: ${quota.detail})`
-      : " (queue empty; no new improvement ideas while the week is on track to run out early)";
+      ? ` (no new improvement ideas without a fresh quota reading: ${quota.detail})`
+      : " (no new improvement ideas while the week is on track to run out early)";
   done(launched ? `launched ${launched} job(s)` : sel.launches.length ? "launch failed" : `nothing to launch${idleWhy}`);
 }
 
