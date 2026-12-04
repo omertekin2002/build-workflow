@@ -14,7 +14,7 @@ agent:improvement ──► implement ──► PR into agent/improvements ─�
 ```
 
 **The pump** (`agentctl tick`) runs every 10 minutes from a systemd user timer, and again immediately whenever a job finishes. It makes no LLM calls. On each run it:
-1. Marks jobs that never started or stopped heartbeating as stalled, and frees their issues.
+1. Marks jobs that never started or stopped heartbeating as stalled, and frees their issues. It also removes the T3 worktrees of finished jobs (see *Worker threads' worktrees* below).
 2. Reads your quota dashboard (`ai-quota-dashboard`, `127.0.0.1:7417`) and free RAM to decide how many workers may run (`maxWorkers`, 5 here). One run starts only as many new workers as free RAM can hold above `minFreeMemMb`, at about `memPerWorkerMb` each.
 3. Fills free slots in priority order:
    1. **task:** issues you labeled `agent:ready`.
@@ -175,12 +175,16 @@ journalctl --user -u agent-pump -n 50   # pump logs (also ~/.agent-workflow/logs
   | `minFreeMemMb` | 0–8000 | Free RAM below which no agent or heavy command starts. |
   | `memPerWorkerMb` | 100–4000 | RAM each new agent is expected to take; limits how many one pump run starts. |
 - **Worker model:** Claude Opus 5.5, effort **high**, no fast mode. To change it, see "Changing the worker model later" above.
-- **Leftover T3 worktrees:** each worker thread opens in its own T3 worktree of this repo, because that's T3's default for new threads. Workers don't use it; they work in their own clones. These worktrees are small, but they accumulate under `~/.t3/worktrees/build-workflow/`.
+- **Worker threads' worktrees:** the "Agent job" schedule opens each worker thread in its own T3 worktree of this repo, under `~/.t3/worktrees/build-workflow/`, on a `t3/*` branch. Workers don't use it; they work in their own clones. So the pump removes it (`src/threads.ts`):
+  - `agentctl job brief`, the worker's first command, records the thread's worktree on the job. Heartbeats record it too, if `brief` didn't (from wherever the worker ran `job beat`, `heavy`, `pr-wait` or `review`).
+  - Once the job has been finished, blocked, failed or stalled for an hour, and no process runs in that worktree any more, the pump runs `git worktree remove` on it. A thread that is still going, or one you picked up again, keeps its worktree.
+  - It also deletes the worktree's `t3/*` branch when that branch has no commits of its own. The thread's history stays in T3.
+  - A worktree with local changes is kept and logged once (`thread worktree … kept`). Nothing outside the recorded worktrees is touched.
 
 ## Files
 - `agentctl.ts`, `src/`: the pump and worker helpers (Bun + TypeScript, no runtime deps).
 - `playbooks/`: what workers are told to do. `RUNBOOK.md` applies to every job, plus one file per mode.
 - `systemd/`, `install.sh`: the timer and the `~/.local/bin/agentctl` wrapper.
 - `t3/`: the exact T3 schedule prompts, the control-thread bootstrap message, and the message for recreating the webhook.
-- `tests/`: unit tests for quota pacing and projection, job selection, the PR review gate (including checks GitHub refused to start), local checkout sync, decisions (parsing, answer expansion, vision recording, digest, plan priority), the overview and its shared "needs you" list, roadmap status badges, and the self-exclusion guard (`bun test`, `bun run typecheck`).
+- `tests/`: unit tests for quota pacing and projection, job selection, the PR review gate (including checks GitHub refused to start), local checkout sync, the cleanup of worker threads' worktrees, decisions (parsing, answer expansion, vision recording, digest, plan priority), the overview and its shared "needs you" list, roadmap status badges, and the self-exclusion guard (`bun test`, `bun run typecheck`).
 - `breakdown.md`: the video analysis this workflow is based on.

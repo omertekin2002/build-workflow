@@ -6,6 +6,7 @@ import { describePending, reconcileVision, settleDecisions } from "./decisions";
 import { comment, editLabels } from "./github";
 import { log, run } from "./sh";
 import { ACTIVE, listJobs, loadJob, loadState, repoState, saveJob, saveState, type Job, type JobStatus } from "./store";
+import { noteThreadWorktree } from "./threads";
 import { removeWorkspace } from "./workspace";
 
 export function render(template: string, vars: Record<string, string>): string {
@@ -58,17 +59,23 @@ export function brief(id: string, cfg: Config): { ok: boolean; text: string } {
   if (job.status !== "launched") return stop(`JOB ${id} IS ALREADY ${job.status.toUpperCase()}: this is a duplicate run.`);
   const now = new Date().toISOString();
   Object.assign(job, { status: "running", startedAt: now, heartbeatAt: now });
+  noteThreadWorktree(job); // the worker runs this first, in its thread's T3 worktree
   saveJob(job);
   const vars = jobVars(job, cfg);
   const read = (f: string) => readFileSync(join(PATHS.playbooks, f), "utf8");
   return { ok: true, text: render(`${read("RUNBOOK.md")}\n\n---\n\n${read(`${job.mode}.md`)}`, vars) };
 }
 
-export function beat(id: string, note?: string, quiet = false): { ok: boolean; text: string } {
+/**
+ * Only workers beat (`job beat`, and heavy, pr-wait and review for them), so `cwd` is where a worker ran
+ * agentctl: a thread whose `job brief` didn't record its T3 worktree records it here.
+ */
+export function beat(id: string, note?: string, quiet = false, cwd = process.cwd()): { ok: boolean; text: string } {
   const job = loadJob(id);
   if (!job) return { ok: false, text: `STOP: unknown job ${id}` };
   if (job.status !== "running") return { ok: false, text: `STOP: job ${id} is ${job.status}. Stop working and end your turn.` };
   job.heartbeatAt = new Date().toISOString();
+  noteThreadWorktree(job, cwd);
   if (note && !quiet) job.notes = [...(job.notes ?? []), `${job.heartbeatAt} ${note}`].slice(-40);
   saveJob(job);
   return { ok: true, text: "ok" };

@@ -29,6 +29,9 @@ export type Job = {
   filedIssues?: number[]; // when a plan job filed more than one
   notes: string[];
   workspace?: { path: string; branch: string | null; base: string };
+  /** The T3 worktree the worker's thread runs in (src/threads.ts); the pump removes it after the job. */
+  threadWorktree?: string;
+  threadWorktreeCleanup?: { at: string; result: string };
 };
 
 export type RepoState = {

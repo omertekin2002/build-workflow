@@ -10,6 +10,7 @@ import { reconcileRoadmaps } from "./roadmap";
 import { selectLaunches, type Launch } from "./select";
 import { reconcileUmbrellas } from "./stack";
 import { log, memAvailableMb } from "./sh";
+import { sweepThreadWorktrees } from "./threads";
 import {
   ACTIVE, dayKey, ensureDirs, listJobs, loadState, newJobId, repoState, saveJob, saveState, writeJson,
   type Job, type RepoInfo, type State,
@@ -79,6 +80,19 @@ async function tickOnce(dryRun: boolean) {
     } catch (e) {
       log(`decision sync failed: ${(e as Error).message}`);
     }
+  }
+  try {
+    // Housekeeping, so it runs while paused too: remove finished workers' T3 worktrees.
+    const swept = sweepThreadWorktrees(listJobs(), now, dryRun);
+    if (swept.removed || swept.notes.length) {
+      status.threadWorktrees = swept;
+      if (!dryRun) {
+        if (swept.removed) log(`thread worktrees: removed ${swept.removed}`);
+        for (const n of swept.notes) log(`thread worktree ${n}`);
+      }
+    }
+  } catch (e) {
+    log(`thread worktree cleanup failed: ${(e as Error).message.split("\n")[0]}`);
   }
   if (existsSync(PATHS.paused) && !dryRun) return done("paused (agentctl resume to restart)");
   const webhook = readWebhook();
