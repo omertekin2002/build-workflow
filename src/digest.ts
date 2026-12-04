@@ -34,7 +34,11 @@ export async function digest(cfg: Config, hours = 24): Promise<string> {
   const attention = ownerAttention({
     needs, review, stacked, decisions, repoStates: freshRepoStates(state.repos, state.repoCache?.repos ?? []),
     ciBlocked: recentCiBlocked(readCiBlocked(), Date.now()),
-    umbrellaFor: (repo) => prsForHead(repo, cfg.stackBranch, "open")[0],
+    // The umbrella is the PR from the stack into the default branch; a stray one into another branch isn't.
+    umbrellaFor: (repo) => {
+      const def = state.repoCache?.repos.find((r) => r.slug.toLowerCase() === repo.toLowerCase())?.defaultBranch;
+      return prsForHead(repo, cfg.stackBranch, "open").find((p) => !def || p.baseRefName === def);
+    },
     excluded: (repo) => isExcluded(cfg, repo),
   });
   const of = <K extends Attention["kind"]>(kind: K) => attention.filter((a) => a.kind === kind);

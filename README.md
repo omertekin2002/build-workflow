@@ -78,6 +78,7 @@ There is never more than one job per repo at a time. A task or improvement whose
 ## Safety rails
 - **Isolation:** agents work in their own clones under `~/.agent-workflow/repos`, never in your checkouts in `~/Desktop/Grind`.
 - **Nothing reaches `main` without you.** `agentctl stack merge` only merges `agent/imp-*` PRs into `agent/improvements` and refuses any other target.
+- **Stacked work only lands on `main`.** Only a PR from `agent/improvements` into the default branch counts as the umbrella. One into any other branch is ignored: it doesn't restart the stack, close stacked issues or pause the repo. The stack restarts from `main` only once the umbrella's merge commit is on `main`, so the force-push that restarts it can't drop work that hasn't landed.
 - **Memory:** heavy commands go through `agentctl heavy`. It runs one at a time machine-wide, waits for free RAM, and enforces a timeout.
 - **Quota pacing:**
   - 20% of the weekly Claude limit is reserved for you (`quota.reservePct`), so the pump stops at 80% weekly use. You can change the reserve without editing `config.json`: see *Owner settings* below.

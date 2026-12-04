@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { landedIssues, missingFromUmbrella, parseUmbrellaFacts, umbrellaEntries, umbrellaFactsQuery, type UmbrellaFacts } from "../src/stack";
+import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runOk } from "../src/sh";
+import { landedThrough, landedIssues, missingFromUmbrella, parseUmbrellaFacts, umbrellaEntries, umbrellaFactsQuery, type UmbrellaFacts } from "../src/stack";
 
 const at = (h: number) => `2026-10-26T${String(h).padStart(2, "0")}:00:00Z`;
 const umbrella = (number: number, state: string, mergedAt: string | null = null, body = "") => ({ number, url: `u${number}`, state, body, mergedAt });
@@ -8,8 +12,12 @@ const facts = (over: Partial<UmbrellaFacts>): UmbrellaFacts => ({ labeled: [], u
 
 describe("umbrella bookkeeping", () => {
   test("the query reads repository connections, not search, and parses issue numbers from agent/imp-* heads", () => {
-    const query = umbrellaFactsQuery(["o/a"], "agent/improvements");
+    const query = umbrellaFactsQuery([{ slug: "o/a", defaultBranch: "main" }, { slug: "o/b", defaultBranch: "master" }], "agent/improvements");
     expect(query).toContain('issues(labels: ["agent:stacked"], states: OPEN');
+    // Only a PR from the stack into the repo's default branch is its umbrella.
+    expect(query).toContain('r0: repository(owner: "o", name: "a")');
+    expect(query).toContain('umbrellas: pullRequests(headRefName: "agent/improvements", baseRefName: "main",');
+    expect(query).toContain('umbrellas: pullRequests(headRefName: "agent/improvements", baseRefName: "master",');
     expect(query).not.toContain("search(");
     const f = parseUmbrellaFacts({
       labeled: { nodes: [{ number: 8, title: "docs" }] },
@@ -52,5 +60,48 @@ describe("umbrella bookkeeping", () => {
     expect(missingFromUmbrella(body, [{ number: 2 }, { number: 5 }, { number: 8 }])).toEqual([8]);
     expect(missingFromUmbrella(body, [{ number: 2 }, { number: 5 }])).toEqual([]);
     expect(missingFromUmbrella("- Closes #25 — c", [{ number: 2 }])).toEqual([2]);
+  });
+});
+
+describe("restarting the stack", () => {
+  // A clone whose origin/main and origin/agent/improvements are set by hand, like after a fetch.
+  function setup() {
+    const clone = join(realpathSync(mkdtempSync(join(tmpdir(), "stack-"))), "clone");
+    const git = (...a: string[]) => runOk(["git", "-C", clone, "-c", "user.email=t@t", "-c", "user.name=t", ...a]).trim();
+    runOk(["git", "init", "-q", "-b", "main", clone]);
+    const commit = (file: string) => {
+      writeFileSync(join(clone, file), file);
+      git("add", file);
+      git("commit", "-qm", file);
+      return git("rev-parse", "HEAD");
+    };
+    const base = commit("a");
+    const stacked = commit("b"); // an improvement on the stack
+    const setRemote = (branch: string, oid: string) => git("update-ref", `refs/remotes/origin/${branch}`, oid);
+    setRemote("agent/improvements", stacked);
+    return { clone, git, commit, base, stacked, setRemote };
+  }
+  const umbrella = (over: Record<string, unknown>) => ({ state: "MERGED", baseRefName: "main", headRefOid: "", mergeCommit: null, ...over }) as any;
+
+  test("only once the umbrella's merge is on the default branch", () => {
+    const { clone, git, commit, base, stacked, setRemote } = setup();
+    git("checkout", "-q", "-b", "release", base);
+    const intoRelease = commit("c"); // a PR from the stack merged into some other branch
+    setRemote("main", base);
+    expect(landedThrough(clone, "agent/improvements", "main", umbrella({ baseRefName: "release", headRefOid: stacked, mergeCommit: { oid: intoRelease } }))).toBe(false);
+    // Says it merged into main, but main doesn't have the merge (not fetched yet, or main was reset).
+    expect(landedThrough(clone, "agent/improvements", "main", umbrella({ headRefOid: stacked, mergeCommit: { oid: intoRelease } }))).toBe(false);
+    expect(landedThrough(clone, "agent/improvements", "main", umbrella({ headRefOid: stacked }))).toBe(false);
+    setRemote("main", stacked); // merged into main
+    expect(landedThrough(clone, "agent/improvements", "main", umbrella({ headRefOid: stacked, mergeCommit: { oid: stacked } }))).toBe(true);
+    expect(landedThrough(clone, "agent/improvements", "main", umbrella({ state: "CLOSED", headRefOid: stacked, mergeCommit: { oid: stacked } }))).toBe(false);
+  });
+
+  test("not when the stack moved after the umbrella merged", () => {
+    const { clone, git, commit, stacked, setRemote } = setup();
+    setRemote("main", stacked);
+    git("checkout", "-q", "-b", "later", stacked);
+    setRemote("agent/improvements", commit("d")); // stacked after the owner merged
+    expect(landedThrough(clone, "agent/improvements", "main", umbrella({ headRefOid: stacked, mergeCommit: { oid: stacked } }))).toBe(false);
   });
 });

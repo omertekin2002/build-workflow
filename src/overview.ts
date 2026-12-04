@@ -37,7 +37,7 @@ export function overviewQueries(repos: string[], owners: string[], stackBranch: 
     return `r${i}: repository(owner: ${q(owner)}, name: ${q(name)}) {
     nameWithOwner url defaultBranchRef { name }
     openPrs: pullRequests(states: OPEN, first: 50, orderBy: {field: CREATED_AT, direction: DESC}) { totalCount nodes { ...Pr } }
-    umbrellas: pullRequests(headRefName: ${q(stackBranch)}, first: 5, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { number title url state isDraft createdAt mergedAt closedAt } }
+    umbrellas: pullRequests(headRefName: ${q(stackBranch)}, first: 5, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { number title url state isDraft createdAt mergedAt closedAt baseRefName } }
     stackMerged: pullRequests(baseRefName: ${q(stackBranch)}, states: MERGED, first: 50, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { number title url mergedAt headRefName } }
     merged: pullRequests(states: MERGED, first: 30, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { number title url mergedAt baseRefName headRefName } }
     openIssues: issues(states: OPEN, first: 100, orderBy: {field: CREATED_AT, direction: ASC}) { totalCount nodes { number title url createdAt updatedAt labels(first: 20) { nodes { name } } } }
@@ -186,12 +186,16 @@ export function buildOverview(inp: OverviewInput): Overview {
     const i = inp.repos.findIndex((r) => lc(r.slug) === lc(slug));
     return i >= 0 ? gh?.[`r${i}`] ?? null : null;
   };
+  // The umbrella is a PR from the stack into the default branch; one into any other branch lands nothing.
+  const umbrellasOf = (node: any, def: string): any[] =>
+    (node?.umbrellas?.nodes ?? []).filter((p: any) => p.baseRefName === (node?.defaultBranchRef?.name ?? def));
   const decisions = toDecisions(cfg, hits("decision"));
   const all = searchesOk
     ? ownerAttention({
       needs: hits("needs"), review: hits("review"), stacked: hits("stacked"), decisions, repoStates: inp.state.repos, ciBlocked: inp.ciBlocked,
       umbrellaFor: (repo) => {
-        const open = (blockOf(repo)?.umbrellas?.nodes ?? []).find((p: any) => p.state === "OPEN");
+        const def = inp.repos.find((r) => lc(r.slug) === lc(repo))?.defaultBranch ?? "";
+        const open = umbrellasOf(blockOf(repo), def).find((p: any) => p.state === "OPEN");
         return open ? { number: open.number, url: open.url } : undefined;
       },
       excluded: (repo) => isExcluded(cfg, repo),
@@ -225,7 +229,7 @@ export function buildOverview(inp: OverviewInput): Overview {
       };
     }
 
-    const umbrellas: any[] = node.umbrellas?.nodes ?? [];
+    const umbrellas = umbrellasOf(node, r.defaultBranch);
     const openUmbrella = umbrellas.find((p) => p.state === "OPEN") ?? null;
     const lastUmbrella = umbrellas.find((p) => p.state !== "OPEN") ?? null;
     const lastMerged = umbrellas.find((p) => p.state === "MERGED");
@@ -238,7 +242,7 @@ export function buildOverview(inp: OverviewInput): Overview {
 
     const openPrs: PrView[] = (node.openPrs?.nodes ?? []).map((p: any) => {
       const head = p.headRefName ?? "";
-      const kind = head === cfg.stackBranch ? "umbrella" : head.startsWith("agent/imp-") ? "improvement" : head.startsWith("agent/task-") ? "task" : "other";
+      const kind = head === cfg.stackBranch && p.baseRefName === (node.defaultBranchRef?.name ?? r.defaultBranch) ? "umbrella" : head.startsWith("agent/imp-") ? "improvement" : head.startsWith("agent/task-") ? "task" : "other";
       const issue = issueFromHead(head, "agent/imp-") ?? issueFromHead(head, "agent/task-");
       return {
         number: p.number, title: p.title, url: p.url, base: p.baseRefName, head, isDraft: !!p.isDraft, createdAt: p.createdAt, updatedAt: p.updatedAt,

@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PATHS, type Config } from "./config";
-import { graphql, prsForHead, prView } from "./github";
+import { graphql, prsForHead, prView, type PrInfo } from "./github";
 import { run, runOk } from "./sh";
 import { assertNotSelf } from "./repos";
 import { saveJob, type Job } from "./store";
@@ -66,11 +66,25 @@ export type StackStatus = {
 const count = (clone: string, range: string) => Number(runOk(["git", "-C", clone, "rev-list", "--count", range]).trim());
 const fetch = (clone: string) => runOk(["git", "-C", clone, "fetch", "origin", "--prune", "--quiet"]);
 
+/**
+ * Whether the stack's work landed through `umbrella`: it merged into the default branch, its merge commit
+ * is on origin/<def>, and the stack hasn't moved since. Only then may the stack restart from the default
+ * branch, because the restart is a force-push and would drop anything that didn't land.
+ */
+export function landedThrough(clone: string, stack: string, def: string, umbrella: Pick<PrInfo, "state" | "baseRefName" | "headRefOid" | "mergeCommit">): boolean {
+  if (umbrella.state !== "MERGED" || umbrella.baseRefName !== def || !umbrella.mergeCommit?.oid) return false;
+  const head = run(["git", "-C", clone, "rev-parse", "--verify", "-q", `origin/${stack}`]).stdout.trim();
+  return head === umbrella.headRefOid && run(["git", "-C", clone, "merge-base", "--is-ancestor", umbrella.mergeCommit.oid, `origin/${def}`]).code === 0;
+}
+
 export function prepareStack(slug: string, def: string, cfg: Config): StackStatus {
-  const clone = ensureClone(slug);
   const stack = cfg.stackBranch;
   const base: StackStatus = { status: "ok", stackBranch: stack, defaultBranch: def };
-  const latest = prsForHead(slug, stack, "all")[0];
+  // Only a PR from the stack into the default branch is the umbrella: merging or closing one into any other
+  // branch lands nothing, so it neither restarts the stack nor pauses the repo. Read before fetching, so a
+  // merge GitHub reports is already in the clone.
+  const latest = prsForHead(slug, stack, "all").find((p) => p.baseRefName === def);
+  const clone = ensureClone(slug);
   const umbrella = latest ? { number: latest.number, url: latest.url, state: latest.state } : undefined;
 
   if (!remoteHas(clone, stack)) {
@@ -83,14 +97,11 @@ export function prepareStack(slug: string, def: string, cfg: Config): StackStatu
   if (latest?.state === "CLOSED" && ahead > 0) {
     return { ...base, status: "rejected", ahead, umbrella, detail: `umbrella PR #${latest.number} was closed without merging` };
   }
-  if (latest?.state === "MERGED") {
-    const head = runOk(["git", "-C", clone, "rev-parse", `origin/${stack}`]).trim();
-    if (head === latest.headRefOid) {
-      // Everything on the stack landed (often squash-merged): start a fresh stack from the default branch.
-      runOk(["git", "-C", clone, "push", "--quiet", "--force", "origin", `refs/remotes/origin/${def}:refs/heads/${stack}`]);
-      fetch(clone);
-      return { ...base, status: "reset", ahead: 0, behind: 0, umbrella, detail: `umbrella #${latest.number} merged; restarted ${stack} from ${def}` };
-    }
+  if (latest && landedThrough(clone, stack, def, latest)) {
+    // Everything on the stack landed (often squash-merged): start a fresh stack from the default branch.
+    runOk(["git", "-C", clone, "push", "--quiet", "--force", "origin", `refs/remotes/origin/${def}:refs/heads/${stack}`]);
+    fetch(clone);
+    return { ...base, status: "reset", ahead: 0, behind: 0, umbrella, detail: `umbrella #${latest.number} merged; restarted ${stack} from ${def}` };
   }
 
   const behind = count(clone, `origin/${stack}..origin/${def}`);
@@ -164,18 +175,18 @@ export function mergeIntoStack(slug: string, pr: number, cfg: Config): string {
  */
 export type UmbrellaFacts = {
   labeled: { number: number; title: string }[]; // open issues labeled agent:stacked
-  umbrellas: { number: number; url: string; state: string; body: string; mergedAt: string | null }[]; // newest first
+  umbrellas: { number: number; url: string; state: string; body: string; mergedAt: string | null }[]; // PRs from the stack into the default branch, newest first
   stackedPrs: { number: number; title: string; issue?: number; mergedAt: string }[]; // PRs merged into the stack
 };
 
 const q = (s: string) => JSON.stringify(s);
 
-export function umbrellaFactsQuery(slugs: string[], stackBranch: string): string {
-  const blocks = slugs.map((slug, i) => {
+export function umbrellaFactsQuery(repos: { slug: string; defaultBranch: string }[], stackBranch: string): string {
+  const blocks = repos.map(({ slug, defaultBranch }, i) => {
     const [owner, name] = slug.split("/");
     return `r${i}: repository(owner: ${q(owner)}, name: ${q(name)}) {
     labeled: issues(labels: ["agent:stacked"], states: OPEN, first: 100) { nodes { number title } }
-    umbrellas: pullRequests(headRefName: ${q(stackBranch)}, first: 5, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { number url state body mergedAt } }
+    umbrellas: pullRequests(headRefName: ${q(stackBranch)}, baseRefName: ${q(defaultBranch)}, first: 5, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { number url state body mergedAt } }
     stackMerged: pullRequests(baseRefName: ${q(stackBranch)}, states: MERGED, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { number title headRefName mergedAt } }
   }`;
   });
@@ -195,10 +206,10 @@ export function parseUmbrellaFacts(node: any): UmbrellaFacts | null {
 }
 
 /** Umbrella facts for several repos in one GraphQL call; a repo GitHub returned nothing for maps to null. */
-export function readUmbrellaFacts(slugs: string[], cfg: Config): (UmbrellaFacts | null)[] {
-  if (!slugs.length) return [];
-  const { data } = graphql(umbrellaFactsQuery(slugs, cfg.stackBranch));
-  return slugs.map((_, i) => parseUmbrellaFacts(data?.[`r${i}`]));
+export function readUmbrellaFacts(repos: { slug: string; defaultBranch: string }[], cfg: Config): (UmbrellaFacts | null)[] {
+  if (!repos.length) return [];
+  const { data } = graphql(umbrellaFactsQuery(repos, cfg.stackBranch));
+  return repos.map((_, i) => parseUmbrellaFacts(data?.[`r${i}`]));
 }
 
 const lastMerged = (f: UmbrellaFacts) => f.umbrellas.find((u) => u.state === "MERGED" && u.mergedAt);
@@ -241,7 +252,7 @@ export function ensureUmbrella(slug: string, def: string, cfg: Config, facts?: U
   const clone = ensureClone(slug);
   const stack = cfg.stackBranch;
   if (!remoteHas(clone, stack) || count(clone, `origin/${def}..origin/${stack}`) === 0) return null;
-  const f = facts ?? readUmbrellaFacts([slug], cfg)[0];
+  const f = facts ?? readUmbrellaFacts([{ slug, defaultBranch: def }], cfg)[0];
   if (!f) throw new Error(`GitHub returned nothing for ${slug}`);
   const stacked = umbrellaEntries(f);
   const vision = JSON.parse(runOk(["gh", "issue", "list", "--repo", slug, "--label", "agent:vision", "--state", "open", "--json", "number", "--limit", "1"]))[0];
@@ -275,7 +286,7 @@ export function ensureUmbrella(slug: string, def: string, cfg: Config, facts?: U
  * a stacked issue, and closes stacked issues an already-merged umbrella should have closed.
  */
 export function reconcileUmbrellas(repos: { slug: string; defaultBranch: string }[], cfg: Config, dryRun = false): string[] {
-  const facts = readUmbrellaFacts(repos.map((r) => r.slug), cfg);
+  const facts = readUmbrellaFacts(repos, cfg);
   const out: string[] = [];
   repos.forEach((r, i) => {
     const f = facts[i];

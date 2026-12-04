@@ -109,10 +109,13 @@ describe("buildOverview", () => {
   const gh: Record<string, any> = {
     r0: {
       nameWithOwner: "o/a", url: "https://github.com/o/a", defaultBranchRef: { name: "main" },
-      openPrs: { totalCount: 3, nodes: [pr(21, "agent/imp-9", "agent/improvements"), pr(20, "agent/improvements"), pr(19, "feature")] },
+      openPrs: { totalCount: 4, nodes: [pr(22, "agent/improvements", "release"), pr(21, "agent/imp-9", "agent/improvements"), pr(20, "agent/improvements"), pr(19, "feature")] },
       umbrellas: { nodes: [
-        { number: 20, title: "🤖 Agent improvements (2 stacked)", url: "https://github.com/o/a/pull/20", state: "OPEN", isDraft: false, createdAt: iso(10), mergedAt: null, closedAt: null },
-        { number: 10, title: "old", url: "https://github.com/o/a/pull/10", state: "MERGED", isDraft: false, createdAt: iso(200), mergedAt: iso(50), closedAt: iso(50) },
+        // A PR from the stack into another branch isn't the umbrella: merging it lands nothing on main.
+        { number: 22, title: "stray", url: "https://github.com/o/a/pull/22", state: "OPEN", isDraft: false, createdAt: iso(2), mergedAt: null, closedAt: null, baseRefName: "release" },
+        { number: 20, title: "🤖 Agent improvements (2 stacked)", url: "https://github.com/o/a/pull/20", state: "OPEN", isDraft: false, createdAt: iso(10), mergedAt: null, closedAt: null, baseRefName: "main" },
+        { number: 15, title: "stray, merged", url: "https://github.com/o/a/pull/15", state: "MERGED", isDraft: false, createdAt: iso(30), mergedAt: iso(20), closedAt: iso(20), baseRefName: "release" },
+        { number: 10, title: "old", url: "https://github.com/o/a/pull/10", state: "MERGED", isDraft: false, createdAt: iso(200), mergedAt: iso(50), closedAt: iso(50), baseRefName: "main" },
       ] },
       stackMerged: { nodes: [
         { number: 18, title: "p18", url: "https://github.com/o/a/pull/18", mergedAt: iso(3), headRefName: "agent/imp-7" },
@@ -157,7 +160,7 @@ describe("buildOverview", () => {
     const a = buildOverview(input()).repos[0];
     expect(a.available).toBe(true);
     expect(a.vision).toEqual({ number: 1, title: "i1", url: "https://github.com/o/a/issues/1" });
-    expect(a.openPrs.map((p) => `${p.number} ${p.kind}${p.issue ? ` #${p.issue}` : ""}`)).toEqual(["20 umbrella", "21 improvement #9", "19 other"]);
+    expect(a.openPrs.map((p) => `${p.number} ${p.kind}${p.issue ? ` #${p.issue}` : ""}`)).toEqual(["20 umbrella", "22 other", "21 improvement #9", "19 other"]);
     expect(a.umbrella?.number).toBe(20);
     expect(a.lastUmbrella).toMatchObject({ number: 10, state: "MERGED" });
     expect(a.stackedPrs.map((p) => [p.number, p.issue])).toEqual([[17, 6], [18, 7]]);
@@ -186,7 +189,7 @@ describe("buildOverview", () => {
     paused.r0.openIssues.nodes[0].labels = labels("agent:vision", "agent:paused");
     expect(buildOverview(input({ gh: paused, jobs: [] })).repos[0]).toMatchObject({ paused: true, hold: "The improvement agent is paused here (agent:paused on the vision issue)" });
     const rejected = structuredClone(gh);
-    rejected.r0.umbrellas.nodes = [{ ...rejected.r0.umbrellas.nodes[0], state: "CLOSED", closedAt: iso(1) }, rejected.r0.umbrellas.nodes[1]];
+    rejected.r0.umbrellas.nodes = rejected.r0.umbrellas.nodes.map((p: any) => (p.number === 20 ? { ...p, state: "CLOSED", closedAt: iso(1) } : p));
     expect(buildOverview(input({ gh: rejected, jobs: [] })).repos[0].hold).toBe("Umbrella PR #20 was closed without merging, so the improvement agent is paused here");
     const diverged = input({ jobs: [], state: { repos: { "o/a": { localSync: { status: "diverged", detail: "1 ahead, 1 behind", at: iso(1) } } }, plansByDay: {} } });
     const o = buildOverview(diverged);
@@ -228,7 +231,7 @@ describe("buildOverview", () => {
         state: { repos: { "o/a": { localSync: { status: "error", detail: "git fetch failed", at: iso(1) } } }, plansByDay: {} } }));
       expect(o.github).toEqual({ available: false, errors: ["Could not resolve to a Repository with the name 'o/b'.", "agent:stacked search: gh api graphql failed (1): gh: HTTP 502"], truncated: [] });
       expect(o.attention.map((a) => a.kind)).toEqual(["local-checkout"]);
-      expect(o.repos[0]).toMatchObject({ available: true, umbrella: { number: 20 }, openPrCount: 3 });
+      expect(o.repos[0]).toMatchObject({ available: true, umbrella: { number: 20 }, openPrCount: 4 });
       expect(o.repos[0].issues.stacked.map((i) => i.number)).toEqual([6, 7]);
     });
 
