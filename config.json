@@ -25,7 +25,7 @@
   "staleMinutes": 60,
   "launchTimeoutMinutes": 15,
   "maxAttempts": 2,
-  "maxStackedPerRepo": 8,
+  "maxStackedPerRepo": 20,
   "planCooldownHours": 6,
   "stackBranch": "agent/improvements",
   "quota": {
