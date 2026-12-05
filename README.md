@@ -142,7 +142,7 @@ There is never more than one job per repo at a time. A task or improvement whose
 | `staleMinutes`, `launchTimeoutMinutes`, `maxAttempts` | When a job counts as stalled, and how many tries an issue gets before `agent:needs-human`. |
 | `maxStackedPerRepo`, `planCooldownHours`, `stackBranch` | Size of the improvement stack, the planning cooldown after a failure, and the stack branch name. |
 | `quota.*` | Dashboard URL, weekly reserve kept for you (`reservePct`), 5-hour thresholds, how far ahead of the weekly pace counts as tight (`aheadOfPacePct`), staleness limit. All but the URL are owner settings. |
-| `review.*` | Model and effort for the local Codex review fallback, and `proxyUrl`, CLIProxyAPI's URL for it (see *You need*). |
+| `review.*` | Model and effort for the local Codex review fallback (gpt-6.2-sol at xhigh), how long it may run before the worker uses a reviewer subagent instead (`timeoutMinutes`, 45), and `proxyUrl`, CLIProxyAPI's URL for it (see *You need*). |
 | `prWait.*` | How long to wait for reviewers, the minimum wait, the "quiet" settle time, and the maximum fix rounds. |
 | `heavyTimeoutMinutes` | Kill switch for a heavy command that runs too long. |
 

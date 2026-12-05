@@ -37,9 +37,9 @@
     "maxStaleMinutes": 120
   },
   "review": {
-    "codexModel": "gpt-6-astra",
-    "codexEffort": "high",
-    "timeoutMinutes": 20,
+    "codexModel": "gpt-6.2-sol",
+    "codexEffort": "xhigh",
+    "timeoutMinutes": 45,
     "proxyUrl": "http://127.0.0.1:8317/v1"
   },
   "heavyTimeoutMinutes": 45,
