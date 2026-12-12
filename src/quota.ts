@@ -47,10 +47,8 @@ export function geminiSkipReason(accounts: Account[]): string | undefined {
 
 /**
  * Turn the ai-quota-dashboard reading into a pacing decision.
- * Claude does the building, so its weekly window, and its 5-hour session window when the account has one,
- * drive the state. Anthropic stopped reporting a 5-hour window for some plans (five_hour: null), so a missing
- * one means "no 5-hour cap", not "no reading". If one comes back, as five_hour or as a model-scoped 5-hour
- * limit, the tightest one counts again.
+ * Only Claude's overall seven_day and optional five_hour windows govern launches. The dashboard sets
+ * Claude's limitReached when any window fills, including Fable's separate quota, so ignore that flag.
  * reservePct of the weekly limit is never planned for: it's left for the owner's own work.
  * The pace line is how much of the remaining budget the elapsed share of the week "allows".
  */
@@ -76,10 +74,8 @@ export function assessQuota(data: any, nowMs: number, cfg: Config): QuotaView {
   const week = windows.find((w) => w.id === "seven_day");
   if (!week || typeof week.usedPct !== "number" || !week.resetsAt || !week.windowSec)
     return unknown("Claude weekly quota window missing");
-  // Any 5-hour window with a reading: the plan-wide five_hour, or a model-scoped one such as session_fable.
-  const fiveUsed = windows
-    .filter((w) => (w.id === "five_hour" || w.windowSec === 5 * 3600) && typeof w.usedPct === "number")
-    .reduce<number | null>((max, w) => Math.max(max ?? 0, w.usedPct as number), null);
+  const five = windows.find((w) => w.id === "five_hour");
+  const fiveUsed = typeof five?.usedPct === "number" ? five.usedPct : null;
   const fiveText = fiveUsed === null ? "no 5h limit" : `5h ${fiveUsed}%`;
   const weekUsed = week.usedPct;
 
@@ -96,7 +92,7 @@ export function assessQuota(data: any, nowMs: number, cfg: Config): QuotaView {
   // No 5-hour window read means no 5-hour cap, so the 5-hour thresholds don't apply (even when set to 0).
   const fiveStop = fiveUsed !== null && fiveUsed >= q.fiveHourStopPct;
   const fiveTight = fiveUsed !== null && fiveUsed >= q.fiveHourTightPct;
-  if (claude.limitReached || fiveStop || weekUsed >= budget)
+  if (fiveStop || weekUsed >= budget)
     return { ...base, state: "exhausted", maxWorkers: 0, teamAllowed: false };
   if (fiveTight || weekUsed > pace + (q.aheadOfPacePct ?? 10))
     return { ...base, state: "tight", maxWorkers: 1, teamAllowed: false };

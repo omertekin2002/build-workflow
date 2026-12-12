@@ -333,17 +333,22 @@ describe("worker thread titles", () => {
   });
 });
 
-describe("the Claude 5-hour window is optional", () => {
-  const withWindows = (windows: object[]) => ({
-    accounts: [{ provider: "claude", fetchedAt: NOW, windows }, quotaData(5, 10, 100).accounts[1]],
+describe("Claude uses only the overall weekly and optional 5-hour windows", () => {
+  const withWindows = (windows: object[], limitReached = false) => ({
+    accounts: [{ provider: "claude", fetchedAt: NOW, windows, limitReached }, quotaData(5, 10, 100).accounts[1]],
   });
   const week = (used: number, leftH = 100) => ({ id: "seven_day", usedPct: used, resetsAt: NOW + leftH * H, windowSec: 604800 });
 
-  test("no five_hour window (as Anthropic reports for Max now): judged on the weekly window alone", () => {
-    const v = assessQuota(withWindows([week(10), { id: "weekly_fable", usedPct: 12, resetsAt: NOW + 100 * H, windowSec: 604800 }]), NOW, cfg);
-    expect(v.state).toBe("ample");
+  test("a full Fable week sets the dashboard flag but leaves workers and planning available", () => {
+    const fullBudget = { ...cfg, quota: { ...cfg.quota, reservePct: 0 } };
+    const data = withWindows([week(71, 30), { ...week(100, 30), id: "weekly_fable" }], true);
+    const v = assessQuota(data, NOW, fullBudget);
+    expect(v.state).toBe("normal");
+    expect(v.maxWorkers).toBe(cfg.maxWorkers);
     expect(v.detail).toContain("no 5h limit");
     expect(projectWeek(v, NOW).planAllowed).toBe(true);
+  });
+  test("the weekly budget still stops launches without a 5-hour window", () => {
     expect(assessQuota(withWindows([week(85)]), NOW, cfg).state).toBe("exhausted");
   });
   test("a five_hour window without a reading is ignored", () => {
@@ -355,14 +360,13 @@ describe("the Claude 5-hour window is optional", () => {
     expect(assessQuota(withWindows([{ id: "five_hour", usedPct: 95, resetsAt: NOW + H, windowSec: 18000 }, week(10)]), NOW, cfg).state).toBe("exhausted");
     expect(assessQuota(withWindows([{ id: "five_hour", usedPct: 75, resetsAt: NOW + H, windowSec: 18000 }, week(10)]), NOW, cfg).state).toBe("tight");
   });
-  test("a model-scoped 5-hour limit counts, and the fullest 5-hour window wins", () => {
-    const v = assessQuota(
-      withWindows([{ id: "five_hour", usedPct: 20, resetsAt: NOW + H, windowSec: 18000 }, { id: "session_fable", usedPct: 93, resetsAt: NOW + H, windowSec: 18000 }, week(10)]),
-      NOW,
-      cfg,
-    );
-    expect(v.state).toBe("exhausted");
-    expect(v.detail).toContain("5h 93%");
+  test("a model-specific session cannot supply or override the overall 5-hour reading", () => {
+    const session = { id: "session_fable", usedPct: 93, resetsAt: NOW + H, windowSec: 18000 };
+    const overall = { ...session, id: "five_hour", usedPct: 20 };
+    for (const windows of [[week(10)], [week(10), overall]]) {
+      expect(assessQuota(withWindows([session, ...windows]), NOW, cfg))
+        .toEqual(assessQuota(withWindows(windows), NOW, cfg));
+    }
   });
   test("without a weekly window the reading is unknown", () => {
     const v = assessQuota(withWindows([{ id: "five_hour", usedPct: 10, resetsAt: NOW + H, windowSec: 18000 }]), NOW, cfg);
