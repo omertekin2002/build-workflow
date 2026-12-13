@@ -15,7 +15,8 @@
     "omertekin2002/ngrok-proxy-llm",
     "omertekin2002/intlawmoot",
     "omertekin2002/ai-quota-dashboard",
-    "omertekin2002/intlawmoot-respo"
+    "omertekin2002/intlawmoot-respo",
+    "omertekin2002/SupplementGo"
   ],
   "maxWorkers": 5,
   "maxConcurrentPlans": 1,
